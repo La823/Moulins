@@ -1,0 +1,100 @@
+package cheques
+
+// The cheque queue (admin only): cheques waiting to be printed, kept on the
+// server (internal/cheques/queue.go). They are created through
+// POST /admin/cheques/register with status "queued".
+
+import (
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/lavanyaarora/server/internal/cheques"
+)
+
+// GET /admin/cheques/queue — queued cheques in print order, with their invoices.
+func QueueHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q, err := cheques.Queue(r.Context(), db)
+		if err != nil {
+			log.Printf("cheque queue: %v", err)
+			http.Error(w, "could not load the cheque queue", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"queue": q})
+	}
+}
+
+// POST /admin/cheques/queue/printed {bank, cheque_profile_id, items: [{id, cheque_no}]}
+// — after the queue was printed: numbers each cheque and marks it made.
+// Returns {printed: [ids]}; an id missing from it was no longer queued.
+func PrintedHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Bank            string                  `json:"bank"`
+			ChequeProfileID *int64                  `json:"cheque_profile_id"`
+			Items           []cheques.PrintedCheque `json:"items"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil || len(body.Items) == 0 || len(body.Items) > 500 {
+			http.Error(w, "nothing printed", http.StatusBadRequest)
+			return
+		}
+		for _, it := range body.Items {
+			if it.ID <= 0 || strings.TrimSpace(it.ChequeNo) == "" {
+				http.Error(w, "each printed cheque needs its cheque number", http.StatusBadRequest)
+				return
+			}
+		}
+		done, err := cheques.MarkPrinted(r.Context(), db, body.Bank, body.ChequeProfileID, body.Items, actorID(r))
+		if err != nil {
+			log.Printf("cheque queue printed: %v", err)
+			http.Error(w, "could not mark the cheques printed", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"printed": done})
+	}
+}
+
+// PUT /admin/cheques/queue/order {ids: [..]} — the print order, first to last.
+func ReorderQueueHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			IDs []int64 `json:"ids"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil || len(body.IDs) > 500 {
+			http.Error(w, "invalid order", http.StatusBadRequest)
+			return
+		}
+		if err := cheques.ReorderQueue(r.Context(), db, body.IDs); err != nil {
+			log.Printf("cheque queue order: %v", err)
+			http.Error(w, "could not save the order", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}
+
+// DELETE /admin/cheques/queue/{id} — takes a queued (never printed) cheque out
+// of the queue and the register, freeing its invoices.
+func RemoveFromQueueHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		err := cheques.RemoveFromQueue(r.Context(), db, pathID(r))
+		if errors.Is(err, cheques.ErrNotFound) {
+			http.Error(w, "cheque not found", http.StatusNotFound)
+			return
+		}
+		if errors.Is(err, cheques.ErrNotQueued) {
+			http.Error(w, "this cheque is no longer in the queue (printed or cancelled)", http.StatusConflict)
+			return
+		}
+		if err != nil {
+			log.Printf("cheque queue remove: %v", err)
+			http.Error(w, "could not remove it", http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}
+}

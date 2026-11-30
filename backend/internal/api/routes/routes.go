@@ -362,6 +362,10 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	admin.HandleFunc("/cheques/register/{id:[0-9]+}", chequeHandlers.UpdatePaymentHandler(db)).Methods("PUT")
 	admin.HandleFunc("/cheques/register/{id:[0-9]+}/status", chequeHandlers.SetStatusHandler(db)).Methods("POST")
 	admin.HandleFunc("/cheques/register/{id:[0-9]+}/remarks", chequeHandlers.AddRemarkHandler(db)).Methods("POST")
+	admin.HandleFunc("/cheques/queue", chequeHandlers.QueueHandler(db)).Methods("GET")
+	admin.HandleFunc("/cheques/queue/printed", chequeHandlers.PrintedHandler(db)).Methods("POST")
+	admin.HandleFunc("/cheques/queue/order", chequeHandlers.ReorderQueueHandler(db)).Methods("PUT")
+	admin.HandleFunc("/cheques/queue/{id:[0-9]+}", chequeHandlers.RemoveFromQueueHandler(db)).Methods("DELETE")
 	admin.HandleFunc("/cheques/dues", chequeHandlers.DuesHandler(db)).Methods("GET")
 	// bank statements read each day from HDFC's statement emails
 	// AI calls: tokens, photo sizes, estimated cost (ai_usage)

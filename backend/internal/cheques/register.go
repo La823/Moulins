@@ -22,8 +22,10 @@ import (
 )
 
 var (
-	Methods  = []string{"cheque", "neft", "rtgs", "imps", "upi", "cash", "other"}
-	Statuses = []string{"made", "in_office", "handed_over", "cleared", "cancelled"}
+	Methods = []string{"cheque", "neft", "rtgs", "imps", "upi", "cash", "other"}
+	// queued: made from the payment schedule or the cheque writer, waiting in
+	// the cheque queue to be printed (no cheque number yet) — migration 198
+	Statuses = []string{"queued", "made", "in_office", "handed_over", "cleared", "cancelled"}
 )
 
 func Valid(list []string, v string) bool {
@@ -91,6 +93,8 @@ type Payment struct {
 	Allocated        float64       `json:"allocated"`
 	InvoiceNos       []string      `json:"invoice_nos"`
 	LastRemark       *string       `json:"last_remark"`
+	AcPayee          bool          `json:"ac_payee"`
+	Memo             *string       `json:"memo"`
 	Invoices         []InvoiceLink `json:"invoices,omitempty"`
 	Events           []Event       `json:"events,omitempty"`
 }
@@ -98,7 +102,7 @@ type Payment struct {
 const paymentColumns = `
 	p.id, p.method, p.bank, p.cheque_no, to_char(p.payment_date, 'YYYY-MM-DD'), p.payee, p.manufacturer_id, m.name, m.code,
 	p.amount::float8, p.status, p.status_changed_at, p.cheque_profile_id, p.source, p.created_at,
-	COALESCE(al.allocated, 0)::float8, COALESCE(al.invs, '{}'), rm.note`
+	COALESCE(al.allocated, 0)::float8, COALESCE(al.invs, '{}'), rm.note, p.ac_payee, p.memo`
 
 const paymentFrom = `
 	FROM supplier_payments p
@@ -118,7 +122,7 @@ func scanPayment(row pgx.Row) (Payment, error) {
 	var p Payment
 	err := row.Scan(&p.ID, &p.Method, &p.Bank, &p.ChequeNo, &p.PaymentDate, &p.Payee, &p.ManufacturerID, &p.ManufacturerName, &p.ManufacturerCode,
 		&p.Amount, &p.Status, &p.StatusChangedAt, &p.ChequeProfileID, &p.Source, &p.CreatedAt,
-		&p.Allocated, &p.InvoiceNos, &p.LastRemark)
+		&p.Allocated, &p.InvoiceNos, &p.LastRemark, &p.AcPayee, &p.Memo)
 	return p, err
 }
 
@@ -219,27 +223,15 @@ func GetPayment(ctx context.Context, db *pgxpool.Pool, id int64) (Payment, error
 	if err != nil {
 		return p, err
 	}
-	rows, err := db.Query(ctx, `
-		SELECT a.invoice_key, i.kind, i.marg_no, i.supplier_bill_no, to_char(i.bill_date, 'YYYY-MM-DD'), i.total::float8,
-		       `+supplierNameSQL+`, a.amount::float8,
-		       COALESCE((SELECT ABS(SUM(a2.amount)) FROM supplier_payment_invoices a2 JOIN supplier_payments sp ON sp.id = a2.payment_id
-		                 WHERE a2.invoice_key = a.invoice_key AND sp.status <> 'cancelled'), 0)::float8
-		FROM supplier_payment_invoices a LEFT JOIN v_purchase_invoices i ON i.invoice_key = a.invoice_key `+invSupplierSQL+`
-		WHERE a.payment_id = $1 ORDER BY i.bill_date, a.id`, id)
+	links, err := invoiceLinks(ctx, db, []int64{id})
 	if err != nil {
 		return p, err
 	}
-	p.Invoices = []InvoiceLink{}
-	for rows.Next() {
-		var a InvoiceLink
-		if err := rows.Scan(&a.InvoiceKey, &a.Kind, &a.MargNo, &a.SupplierBillNo, &a.BillDate, &a.Total, &a.Supplier, &a.Amount, &a.UsedTotal); err != nil {
-			rows.Close()
-			return p, err
-		}
-		p.Invoices = append(p.Invoices, a)
+	p.Invoices = links[id]
+	if p.Invoices == nil {
+		p.Invoices = []InvoiceLink{}
 	}
-	rows.Close()
-	rows, err = db.Query(ctx, `
+	rows, err := db.Query(ctx, `
 		SELECT e.id, e.kind, e.status, e.note, COALESCE(NULLIF(u.username, ''), e.actor_name, ''), e.created_at
 		FROM supplier_payment_events e LEFT JOIN users u ON u.id = e.actor_id
 		WHERE e.payment_id = $1 ORDER BY e.created_at, e.id`, id)
@@ -258,6 +250,31 @@ func GetPayment(ctx context.Context, db *pgxpool.Pool, id int64) (Payment, error
 	return p, rows.Err()
 }
 
+// invoiceLinks returns the invoices each of the payments pays, by payment.
+func invoiceLinks(ctx context.Context, db *pgxpool.Pool, ids []int64) (map[int64][]InvoiceLink, error) {
+	rows, err := db.Query(ctx, `
+		SELECT a.payment_id, a.invoice_key, i.kind, i.marg_no, i.supplier_bill_no, to_char(i.bill_date, 'YYYY-MM-DD'), i.total::float8,
+		       `+supplierNameSQL+`, a.amount::float8,
+		       COALESCE((SELECT ABS(SUM(a2.amount)) FROM supplier_payment_invoices a2 JOIN supplier_payments sp ON sp.id = a2.payment_id
+		                 WHERE a2.invoice_key = a.invoice_key AND sp.status <> 'cancelled'), 0)::float8
+		FROM supplier_payment_invoices a LEFT JOIN v_purchase_invoices i ON i.invoice_key = a.invoice_key `+invSupplierSQL+`
+		WHERE a.payment_id = ANY($1) ORDER BY a.payment_id, i.bill_date, a.id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64][]InvoiceLink{}
+	for rows.Next() {
+		var pid int64
+		var a InvoiceLink
+		if err := rows.Scan(&pid, &a.InvoiceKey, &a.Kind, &a.MargNo, &a.SupplierBillNo, &a.BillDate, &a.Total, &a.Supplier, &a.Amount, &a.UsedTotal); err != nil {
+			return nil, err
+		}
+		out[pid] = append(out[pid], a)
+	}
+	return out, rows.Err()
+}
+
 // PaymentInput is a payment as the page sends it, with the invoices it pays.
 type PaymentInput struct {
 	Method          string        `json:"method"`
@@ -272,6 +289,8 @@ type PaymentInput struct {
 	Source          string        `json:"source"`
 	Remark          string        `json:"remark"`
 	OtherPayee      bool          `json:"other_payee"` // paid to someone who isn't a manufacturer (rent, salary, …)
+	AcPayee         *bool         `json:"ac_payee"`    // nil: true for a new one, unchanged on an edit
+	Memo            *string       `json:"memo"`        // nil: unchanged on an edit; "" clears it
 	Invoices        []InvoiceLink `json:"invoices"`    // invoice_key and amount (negative for a note)
 }
 
@@ -301,10 +320,13 @@ func SavePayment(ctx context.Context, db *pgxpool.Pool, id int64, in PaymentInpu
 	in.Bank, in.ChequeNo, in.PaymentDate = blank(in.Bank), blank(in.ChequeNo), blank(in.PaymentDate)
 	if id == 0 {
 		err = tx.QueryRow(ctx, `
-			INSERT INTO supplier_payments (method, bank, cheque_no, payment_date, payee, manufacturer_id, amount, status, cheque_profile_id, source, created_by, marg_party_code)
-			VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, `+margPartySQL+`) RETURNING id`,
+			INSERT INTO supplier_payments (method, bank, cheque_no, payment_date, payee, manufacturer_id, amount, status, cheque_profile_id, source, created_by, marg_party_code,
+			                               ac_payee, memo, queue_order)
+			VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, `+margPartySQL+`, COALESCE($12, TRUE), NULLIF(btrim($13), ''),
+			        CASE WHEN $8 = 'queued' THEN (SELECT COALESCE(MAX(queue_order), 0) + 1 FROM supplier_payments WHERE status = 'queued') END)
+			RETURNING id`,
 			in.Method, in.Bank, in.ChequeNo, in.PaymentDate, strings.TrimSpace(in.Payee), in.ManufacturerID, in.Amount, in.Status,
-			in.ChequeProfileID, in.Source, actor).Scan(&id)
+			in.ChequeProfileID, in.Source, actor, in.AcPayee, in.Memo).Scan(&id)
 		if err != nil {
 			return 0, err
 		}
@@ -316,11 +338,13 @@ func SavePayment(ctx context.Context, db *pgxpool.Pool, id int64, in PaymentInpu
 		tag, err := tx.Exec(ctx, `
 			UPDATE supplier_payments SET method = $2, bank = $3, cheque_no = $4, payment_date = $5::date, payee = $6,
 			       manufacturer_id = $7, amount = $8, updated_at = NOW(),
+			       ac_payee = COALESCE($9, ac_payee),
+			       memo = CASE WHEN $10::text IS NULL THEN memo ELSE NULLIF(btrim($10), '') END,
 			       marg_party_code = CASE WHEN $7::uuid IS NULL THEN marg_party_code
 			                              WHEN manufacturer_id IS NOT DISTINCT FROM $7::uuid AND marg_party_code IS NOT NULL THEN marg_party_code
 			                              ELSE (SELECT party_code FROM manufacturer_marg_parties WHERE manufacturer_id = $7::uuid ORDER BY party_code LIMIT 1) END
 			WHERE id = $1`,
-			id, in.Method, in.Bank, in.ChequeNo, in.PaymentDate, strings.TrimSpace(in.Payee), in.ManufacturerID, in.Amount)
+			id, in.Method, in.Bank, in.ChequeNo, in.PaymentDate, strings.TrimSpace(in.Payee), in.ManufacturerID, in.Amount, in.AcPayee, in.Memo)
 		if err != nil {
 			return 0, err
 		}
@@ -410,14 +434,22 @@ type Invoice struct {
 	ManufacturerID   *uuid.UUID `json:"manufacturer_id"`
 	ManufacturerCode *string    `json:"manufacturer_code"`
 	Supplier         string     `json:"supplier"`
-	CreditDays       *int       `json:"credit_days"`
+	CreditDays       *int       `json:"credit_days"`    // the manufacturer's, or the default
+	CreditDefault    bool       `json:"credit_default"` // no credit period of its own: the default was used
 	DueOn            *string    `json:"due_on"`
 }
 
+// DefaultCreditDaysKey is the register setting holding the credit period used
+// for suppliers without one of their own (60 days unless changed).
+const DefaultCreditDaysKey = "default_credit_days"
+
+// creditDaysSQL is a supplier's credit period: its own, else the default.
+const creditDaysSQL = `COALESCE(m.credit_days, (SELECT NULLIF(value, '')::int FROM supplier_payment_settings WHERE key = '` + DefaultCreditDaysKey + `'), 60)`
+
 const invoiceColumns = `
 	i.invoice_key, i.kind, i.source, i.party_code, i.marg_no, i.supplier_bill_no, to_char(i.bill_date, 'YYYY-MM-DD'),
-	i.total::float8, ` + usedSQL + `::float8, m.id, m.code, ` + supplierNameSQL + `, m.credit_days,
-	CASE WHEN i.kind = 'invoice' THEN to_char(i.bill_date + m.credit_days, 'YYYY-MM-DD') END`
+	i.total::float8, ` + usedSQL + `::float8, m.id, m.code, ` + supplierNameSQL + `, ` + creditDaysSQL + `, m.credit_days IS NULL,
+	CASE WHEN i.kind = 'invoice' THEN to_char(i.bill_date + ` + creditDaysSQL + `, 'YYYY-MM-DD') END`
 
 func scanInvoices(rows pgx.Rows) ([]Invoice, error) {
 	defer rows.Close()
@@ -425,7 +457,7 @@ func scanInvoices(rows pgx.Rows) ([]Invoice, error) {
 	for rows.Next() {
 		var v Invoice
 		if err := rows.Scan(&v.InvoiceKey, &v.Kind, &v.Source, &v.PartyCode, &v.MargNo, &v.SupplierBillNo, &v.BillDate,
-			&v.Total, &v.Used, &v.ManufacturerID, &v.ManufacturerCode, &v.Supplier, &v.CreditDays, &v.DueOn); err != nil {
+			&v.Total, &v.Used, &v.ManufacturerID, &v.ManufacturerCode, &v.Supplier, &v.CreditDays, &v.CreditDefault, &v.DueOn); err != nil {
 			return nil, err
 		}
 		v.Remaining = v.Total - v.Used
@@ -440,6 +472,7 @@ type SupplierDues struct {
 	ManufacturerCode *string    `json:"manufacturer_code"`
 	Name             string     `json:"name"`
 	CreditDays       *int       `json:"credit_days"`
+	CreditDefault    bool       `json:"credit_default"`
 	Invoices         []Invoice  `json:"invoices"`
 	Notes            []Invoice  `json:"notes"`
 	Outstanding      float64    `json:"outstanding"` // invoices still unpaid
@@ -482,7 +515,7 @@ func Dues(ctx context.Context, db *pgxpool.Pool, from string, older bool, search
 			n = len(out)
 			idx[key] = n
 			out = append(out, SupplierDues{ManufacturerID: v.ManufacturerID, ManufacturerCode: v.ManufacturerCode, Name: v.Supplier,
-				CreditDays: v.CreditDays, Invoices: []Invoice{}, Notes: []Invoice{}})
+				CreditDays: v.CreditDays, CreditDefault: v.CreditDefault, Invoices: []Invoice{}, Notes: []Invoice{}})
 		}
 		s := &out[n]
 		if v.Kind == "debit_note" {

@@ -6,7 +6,7 @@ import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
 import ChequeView from "@/components/admin/cheques/ChequeView";
 import WarpModal from "@/components/admin/cheques/WarpModal";
-import InvoicePicker, { PAY_KEY, linksTotal, outstanding, toLinks } from "@/components/admin/cheques/InvoicePicker";
+import InvoicePicker, { BATCH_KEY, OPEN_BATCH_KEY, PAY_KEY, linksTotal, outstanding, toLinks } from "@/components/admin/cheques/InvoicePicker";
 import ManufacturerPicker from "@/components/admin/cheques/ManufacturerPicker";
 import {
   MM, BANKS, LABELS, PRESET_OPTIONS, SAMPLE, amountWords, fieldValues, makeProfile, toCents, today, upgradeLayout,
@@ -17,6 +17,47 @@ import {
 // words format, printer offsets, next cheque no.) are saved on the server
 // (backend internal/cheques) so every admin has the same setup. Printing a
 // cheque records it in the Cheque Register, linked to the POs it pays.
+
+// The batch: the cheque queue, kept on the server (GET /admin/cheques/queue).
+// A queued cheque is already in the Cheque Register as Queued, with the
+// invoices it pays; printing gives it its number and marks it Made. Each is
+// shown as a form like the writer's plus its invoice links.
+//
+// The queue used to live in this browser's localStorage (BATCH_KEY); any
+// cheques still there are moved to the server the next time the page opens.
+const readBatch = () => {
+  try {
+    const b = JSON.parse(localStorage.getItem(BATCH_KEY) || "[]");
+    return Array.isArray(b) ? b : [];
+  } catch {
+    return [];
+  }
+};
+
+// A queued cheque from the server as the page's { id, form, links }.
+const fromQueue = (x) => ({
+  id: x.id,
+  form: {
+    no: "", date: x.payment_date || today(), payee: x.payee, partyCode: null, manufacturerId: x.manufacturer_id || null,
+    otherPayee: !x.manufacturer_id, amount: Number(x.amount).toFixed(2), acPayee: !!x.ac_payee, memo: x.memo || "",
+  },
+  links: (x.invoices || []).map((a) => ({ inv: a, amount: Math.abs(a.amount).toFixed(2), own: a.amount })),
+});
+
+// A cheque form as the register takes a queued cheque (POST, or PUT to edit).
+const queueBody = (f, ls) => ({
+  method: "cheque", status: "queued", payment_date: f.date || null, payee: f.payee.trim(),
+  amount: toCents(f.amount) / 100, manufacturer_id: f.otherPayee ? null : f.manufacturerId, other_payee: !!f.otherPayee,
+  ac_payee: !!f.acPayee, memo: f.memo || "", invoices: toLinks(ls),
+});
+
+// What stops a cheque being printed, or "" when it is fine.
+const chequeProblem = (f, links) => {
+  if (!f.payee.trim()) return f.otherPayee ? "Enter a payee" : "Pick the manufacturer, or tick Other payee";
+  if (!toCents(f.amount)) return "Enter a valid amount";
+  if (linksTotal(links) > toCents(f.amount) / 100 + 0.005) return "The invoices (less notes) come to more than the cheque";
+  return "";
+};
 
 const ACTIVE_KEY = "cheques.active";
 const VIEW_KEY = "cheques.view";
@@ -65,6 +106,10 @@ export default function ChequesPage() {
   const [printJob, setPrintJob] = useState(null);
   const [warpFile, setWarpFile] = useState(null);
   const [toast, setToast] = useState(null);
+  const [batch, setBatchState] = useState([]); // the server queue as [{ id, form, links }]
+  const [busy, setBusy] = useState(false);
+  const [editingId, setEditingId] = useState(null); // the batch cheque in the form
+  const [firstNo, setFirstNo] = useState(""); // the batch's first cheque no.
   const profilesRef = useRef(null);
   const timers = useRef({});
   const inputs = useRef({});
@@ -77,12 +122,58 @@ export default function ChequesPage() {
   const say = useCallback((msg, err) => {
     setToast({ msg, err });
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), 2600);
+    toastTimer.current = setTimeout(() => setToast(null), err ? 8000 : 2600);
   }, []);
+
+  const loadQueue = useCallback(async () => {
+    try {
+      const r = await apiFetch("/admin/cheques/queue");
+      setBatchState((r.queue || []).map(fromQueue));
+    } catch (e) {
+      say(`Could not load the cheque queue: ${e.message || "error"}`, true);
+    }
+  }, [say]);
+
+  // Cheques left in this browser's old local batch go to the server queue.
+  const movedLocal = useRef(false);
+  const moveLocalBatch = useCallback(async () => {
+    // once per page load (React may run the loading effect twice in dev)
+    if (movedLocal.current) return;
+    movedLocal.current = true;
+    const local = readBatch();
+    if (!local.length) return;
+    try {
+      localStorage.removeItem(BATCH_KEY); // taken: no other tab moves them too
+    } catch {}
+    const failed = [];
+    for (const x of local) {
+      try {
+        if (chequeProblem(x.form, x.links || [])) throw new Error(chequeProblem(x.form, x.links || []));
+        await apiFetch("/admin/cheques/register", { method: "POST", body: JSON.stringify(queueBody(x.form, x.links || [])) });
+      } catch (e) {
+        failed.push(x);
+        say(`${x.form.payee || "A cheque"} from this browser's batch could not be moved to the queue: ${e.message || "error"}`, true);
+      }
+    }
+    try {
+      if (failed.length) localStorage.setItem(BATCH_KEY, JSON.stringify(failed));
+      else localStorage.removeItem(BATCH_KEY);
+    } catch {}
+    if (!failed.length) say(`Moved ${local.length} cheque${local.length > 1 ? "s" : ""} from this browser into the cheque queue (now on the server)`);
+  }, [say]);
 
   // Load the layouts; the first time ever, add one per bank.
   useEffect(() => {
     (async () => {
+      // the queue on the server (after moving any left in this browser);
+      // the register asks to show it
+      moveLocalBatch().then(loadQueue);
+      try {
+        if (sessionStorage.getItem(OPEN_BATCH_KEY)) {
+          sessionStorage.removeItem(OPEN_BATCH_KEY);
+          setTab("batch");
+        }
+      } catch {}
       try {
         let list = (await apiFetch("/admin/cheques/profiles")).profiles;
         if (!list.length) {
@@ -108,7 +199,7 @@ export default function ChequesPage() {
         setError(e.message || "Could not load cheque layouts");
       }
     })();
-  }, []);
+  }, [loadQueue, moveLocalBatch]);
 
   // Saves a layout a moment after the last change to it.
   const saveNow = useCallback(async (id) => {
@@ -182,12 +273,124 @@ export default function ChequesPage() {
     }
   };
 
+  // ---- the batch (the server queue)
+  const addToBatch = async () => {
+    const problem = chequeProblem(form, links);
+    if (problem) return say(problem, true);
+    if (busy) return;
+    setBusy(true);
+    try {
+      if (editingId) await apiFetch(`/admin/cheques/register/${editingId}`, { method: "PUT", body: JSON.stringify(queueBody(form, links)) });
+      else await apiFetch("/admin/cheques/register", { method: "POST", body: JSON.stringify(queueBody(form, links)) });
+      say(editingId ? "Queued cheque updated" : `Added to the cheque queue (${batch.length + 1}) and the register`);
+      setEditingId(null);
+      clearForm();
+      await loadQueue();
+    } catch (e) {
+      say(e.message || "Could not save to the queue", true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const editBatchItem = (x) => {
+    setForm({ ...x.form, no: form.no });
+    setLinks(x.links || []);
+    setEditingId(x.id);
+    setTab("write");
+  };
+  const moveBatchItem = async (i, dir) => {
+    const j = i + dir;
+    if (j < 0 || j >= batch.length) return;
+    const c = [...batch];
+    [c[i], c[j]] = [c[j], c[i]];
+    setBatchState(c);
+    try {
+      await apiFetch("/admin/cheques/queue/order", { method: "PUT", body: JSON.stringify({ ids: c.map((x) => x.id) }) });
+    } catch (e) {
+      say(`Could not save the order: ${e.message || "error"}`, true);
+      loadQueue();
+    }
+  };
+  const removeBatchItems = async (ids) => {
+    const failed = [];
+    for (const id of ids) {
+      try {
+        await apiFetch(`/admin/cheques/queue/${id}`, { method: "DELETE" });
+      } catch (e) {
+        failed.push(e.message || "error");
+      }
+    }
+    if (ids.includes(editingId)) setEditingId(null);
+    if (failed.length) say(`Could not remove ${failed.length}: ${failed[0]}`, true);
+    else say(ids.length > 1 ? `Removed ${ids.length} cheques from the queue` : "Removed from the queue and the register");
+    loadQueue();
+  };
+
+  // Prints every cheque in the queue as one job, one per page, numbered on
+  // from the first cheque no.; then each is given its number and marked Made
+  // in the register (it is there already, with its invoices).
+  const printBatch = async () => {
+    if (!batch.length) return;
+    const start = parseInt(firstNo || String(p.nextNo ?? ""), 10);
+    if (isNaN(start)) return say("Enter the first cheque no.", true);
+    for (const [i, x] of batch.entries()) {
+      const problem = chequeProblem(x.form, x.links || []);
+      if (problem) return say(`Cheque ${i + 1} (${x.form.payee || "no payee"}): ${problem}`, true);
+    }
+    // keep the leading zeros the first number was typed with ("000123")
+    const width = (firstNo || String(p.nextNo ?? "")).trim().length;
+    const items = batch.map((x, i) => ({ ...x, form: { ...x.form, no: String(start + i).padStart(width, "0") } }));
+    setPrintJob({ p, items: items.map((x) => x.form), mode: "print" });
+    // a cheque the register could not mark has still been printed, so it is
+    // named to fix by hand
+    let failed = [];
+    try {
+      const r = await apiFetch("/admin/cheques/queue/printed", {
+        method: "POST",
+        body: JSON.stringify({ bank: p.name, cheque_profile_id: p.id, items: items.map((x) => ({ id: x.id, cheque_no: x.form.no })) }),
+      });
+      const done = new Set(r.printed || []);
+      failed = items.filter((x) => !done.has(x.id)).map((x) => ({ ...x, error: "no longer in the queue" }));
+    } catch (e) {
+      failed = items.map((x) => ({ ...x, error: e.message || "error" }));
+    }
+    const last = start + items.length - 1;
+    if (last + 1 > (p.nextNo || 0)) setActive((q) => ({ ...q, nextNo: last + 1 }));
+    setForm((f) => ({ ...f, no: String(Math.max(last + 1, p.nextNo || 0)) }));
+    setFirstNo("");
+    setEditingId(null);
+    loadQueue();
+    if (failed.length)
+      say(
+        `Printed ${items.length}, but cheque${failed.length > 1 ? "s" : ""} ${failed.map((x) => x.form.no).join(", ")} could not be marked in the register (${failed[0].error}). Set ${failed.length > 1 ? "their numbers" : "its number"} in the Cheque Register by hand.`,
+        true,
+      );
+    else say(`Printed ${items.length} cheque${items.length > 1 ? "s" : ""} (${items[0].form.no}–${items[items.length - 1].form.no}) and marked them Made in the register`);
+  };
+
   const print = () => {
-    if (!form.payee.trim()) return say(form.otherPayee ? "Enter a payee" : "Pick the manufacturer, or tick Other payee", true);
-    if (!toCents(form.amount)) return say("Enter a valid amount", true);
-    if (linksTotal(links) > toCents(form.amount) / 100 + 0.005) return say("The invoices (less notes) come to more than the cheque", true);
+    const problem = chequeProblem(form, links);
+    if (problem) return say(problem, true);
     setPrintJob({ p, d: { ...form, payee: form.payee.trim() }, mode: "print" });
-    record(form, links);
+    if (editingId) {
+      // a queued cheque: save the edits, then number it and mark it made
+      const id = editingId, f = form, ls = links;
+      setEditingId(null);
+      (async () => {
+        if (!f.no.trim()) return say("Printed, but still queued: no cheque number", true);
+        try {
+          await apiFetch(`/admin/cheques/register/${id}`, { method: "PUT", body: JSON.stringify(queueBody(f, ls)) });
+          const r = await apiFetch("/admin/cheques/queue/printed", {
+            method: "POST", body: JSON.stringify({ bank: p.name, cheque_profile_id: p.id, items: [{ id, cheque_no: f.no.trim() }] }),
+          });
+          if (r.printed?.includes(id)) say(`Cheque ${f.no.trim()} printed and marked Made in the register`);
+          else say(`Printed, but this cheque was no longer in the queue — check the Cheque Register`, true);
+        } catch (e) {
+          say(`Printed, but the register was not updated: ${e.message || "error"}`, true);
+        }
+        loadQueue();
+      })();
+    } else record(form, links);
     const n = parseInt(form.no, 10);
     if (!isNaN(n) && n >= (p.nextNo || 0)) {
       setActive((q) => ({ ...q, nextNo: n + 1 }));
@@ -198,7 +401,10 @@ export default function ChequesPage() {
   if (error) return <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-sm text-red-700">{error}</div>;
   if (!p) return <Loader />;
 
-  const d = tab === "layout" && !toCents(form.amount) ? SAMPLE() : form;
+  const d =
+    tab === "layout" && !toCents(form.amount) ? SAMPLE()
+    : tab === "batch" && batch.length ? { ...batch[0].form, no: firstNo || String(p.nextNo ?? "") }
+    : form;
   const { warn, cents } = fieldValues(p, form);
 
   return (
@@ -213,7 +419,7 @@ export default function ChequesPage() {
             {saveState === "saving" ? "Saving layout…" : saveState === "saved" ? "Layout saved" : saveState === "error" ? "Could not save layout" : ""}
           </span>
           <div className="inline-flex border border-gray-200 rounded-lg overflow-hidden bg-white">
-            {[["write", "Write cheque"], ["layout", "Layout & bank"]].map(([k, l]) => (
+            {[["write", "Write cheque"], ["batch", `Queue${batch.length ? ` (${batch.length})` : ""}`], ["layout", "Layout & bank"]].map(([k, l]) => (
               <button key={k} onClick={() => setTab(k)} className={`px-4 py-2 text-sm ${tab === k ? "bg-gray-900 text-white font-medium" : "text-gray-600 hover:bg-gray-50"}`}>
                 {l}
               </button>
@@ -229,7 +435,22 @@ export default function ChequesPage() {
           {tab === "write" ? (
             <WritePanel
               profiles={profiles} p={p} form={form} setForm={setForm} cents={cents} warn={warn} inputs={inputs} links={links} setLinks={setLinks}
-              onProfile={switchProfile} onPrint={print} onClear={() => clearForm()}
+              onProfile={switchProfile} onPrint={print}
+              onClear={() => {
+                setEditingId(null);
+                clearForm();
+              }}
+              onAddBatch={addToBatch} editing={!!editingId} batchCount={batch.length} busy={busy}
+            />
+          ) : tab === "batch" ? (
+            <BatchPanel
+              profiles={profiles} p={p} batch={batch} firstNo={firstNo} setFirstNo={setFirstNo} onProfile={switchProfile}
+              onEdit={editBatchItem} onMove={moveBatchItem} onPrint={printBatch}
+              onRemove={(id) => removeBatchItems([id])}
+              onClearAll={() => {
+                if (!confirm(`Remove all ${batch.length} cheques from the queue and the register? Nothing has been printed.`)) return;
+                removeBatchItems(batch.map((x) => x.id));
+              }}
             />
           ) : (
             <LayoutPanel
@@ -277,6 +498,7 @@ export default function ChequesPage() {
                 inputs.current[{ words1: "amount", words2: "amount" }[k] || k]?.focus();
                 return;
               }
+              if (tab !== "layout") return; // the batch preview is look only
               e.preventDefault();
               setSel(k);
               return k;
@@ -318,7 +540,7 @@ export default function ChequesPage() {
 
 // ---- write -------------------------------------------------------------------
 
-function WritePanel({ profiles, p, form, setForm, cents, warn, inputs, links, setLinks, onProfile, onPrint, onClear }) {
+function WritePanel({ profiles, p, form, setForm, cents, warn, inputs, links, setLinks, onProfile, onPrint, onClear, onAddBatch, editing, batchCount, busy }) {
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
   const ref = (k) => (el) => (inputs.current[k] = el);
   return (
@@ -366,14 +588,85 @@ function WritePanel({ profiles, p, form, setForm, cents, warn, inputs, links, se
       <Field label="Memo / notes" hint="printed only if the memo field is switched on in Layout">
         <input ref={ref("memo")} value={form.memo} onChange={set("memo")} autoComplete="off" className={inputCls} />
       </Field>
+      {editing && (
+        <p className="mb-2 px-3 py-2 rounded-lg bg-blue-50 text-blue-800 text-sm">Editing a queued cheque. Save it back to the queue, print it now, or Clear to leave it as it was.</p>
+      )}
       <div className="flex flex-wrap gap-2 mt-1">
-        <button onClick={onPrint} className={primaryCls}>Print cheque</button>
+        {!editing && <button onClick={onPrint} className={primaryCls}>Print cheque</button>}
+        <button onClick={onAddBatch} disabled={busy} className={`${editing ? primaryCls : btnCls} disabled:opacity-60`}>
+          {busy ? "Saving…" : editing ? "Save to queue" : `Add to queue${batchCount ? ` (${batchCount})` : ""}`}
+        </button>
         <button onClick={onClear} className={btnCls}>Clear</button>
       </div>
       {warn.length > 0 && <div className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">{warn.join(" ")}</div>}
       <p className="text-xs text-gray-400 mt-3">
         Printing adds the cheque to the Cheque Register and moves the next cheque no. on by one. In the print dialog set Margins: None, Scale: 100% and turn off headers and footers.
       </p>
+    </div>
+  );
+}
+
+// ---- batch -------------------------------------------------------------------
+
+const money = (v) => "₹" + (Number(v) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+function BatchPanel({ profiles, p, batch, firstNo, setFirstNo, onProfile, onEdit, onMove, onRemove, onClearAll, onPrint }) {
+  const start = parseInt(firstNo || String(p.nextNo ?? ""), 10);
+  const width = (firstNo || String(p.nextNo ?? "")).trim().length;
+  const noOf = (i) => (isNaN(start) ? "—" : String(start + i).padStart(width, "0"));
+  const total = batch.reduce((s, x) => s + (Number(x.form.amount) || 0), 0);
+  return (
+    <div className="bg-white rounded-xl border border-gray-200 p-5">
+      <Field label="Bank / cheque layout">
+        <select value={p.id} onChange={(e) => onProfile(Number(e.target.value))} className={inputCls}>
+          {profiles.map((x) => (
+            <option key={x.id} value={x.id}>{x.name}{x.account ? ` · ${x.account}` : ""}</option>
+          ))}
+        </select>
+      </Field>
+      <Field label="First cheque no." hint={`the rest follow on; next on this layout is ${p.nextNo ?? "—"}`}>
+        <input value={firstNo} onChange={(e) => setFirstNo(e.target.value)} placeholder={String(p.nextNo ?? "")} inputMode="numeric" className={inputCls} />
+      </Field>
+
+      {batch.length === 0 ? (
+        <p className="py-6 text-center text-sm text-gray-400">
+          The cheque queue is empty. Use &ldquo;Add to queue&rdquo; on Write cheque, or click an amount in the Cheque Register&apos;s payment schedule.
+        </p>
+      ) : (
+        <>
+          <ol className="divide-y divide-gray-100 border border-gray-200 rounded-lg mb-3">
+            {batch.map((x, i) => (
+              <li key={x.id} className="px-3 py-2.5 flex items-start gap-2">
+                <span className="w-16 shrink-0 text-xs font-mono text-gray-500 pt-0.5">{noOf(i)}</span>
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium text-gray-900 truncate">{x.form.payee}</p>
+                  <p className="text-xs text-gray-500">
+                    {x.form.date} · {(x.links || []).length ? `${x.links.length} invoice${x.links.length > 1 ? "s" : ""}` : "no invoices"}
+                    {x.form.acPayee ? " · A/C payee" : ""}
+                  </p>
+                  <div className="flex gap-3 mt-1 text-xs">
+                    <button onClick={() => onEdit(x)} className="text-blue-600 hover:underline">Edit</button>
+                    <button onClick={() => onRemove(x.id)} className="text-red-600 hover:underline">Remove</button>
+                    <button onClick={() => onMove(i, -1)} disabled={i === 0} className="text-gray-500 disabled:text-gray-300">↑</button>
+                    <button onClick={() => onMove(i, 1)} disabled={i === batch.length - 1} className="text-gray-500 disabled:text-gray-300">↓</button>
+                  </div>
+                </div>
+                <span className="text-sm font-semibold text-gray-900 whitespace-nowrap">{money(x.form.amount)}</span>
+              </li>
+            ))}
+          </ol>
+          <p className="text-sm text-gray-700 text-right mb-3">
+            {batch.length} cheque{batch.length > 1 ? "s" : ""} · <b>{money(total)}</b>
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button onClick={onPrint} className={primaryCls}>Print queue ({batch.length})</button>
+            <button onClick={onClearAll} className={btnCls}>Remove all</button>
+          </div>
+          <p className="text-xs text-gray-400 mt-3">
+            One print job, one cheque per page, numbered {noOf(0)} to {noOf(batch.length - 1)} in this order. Stack {batch.length} cheque leaves in the tray the same way round as for a single cheque. Each cheque is already in the Cheque Register as Queued; printing gives it its number and marks it Made. In the print dialog set Margins: None, Scale: 100% and turn off headers and footers.
+          </p>
+        </>
+      )}
     </div>
   );
 }
@@ -730,11 +1023,23 @@ function Preview({ p, d, tab, sel, view, setView, onFieldPointerDown, moveField 
 
 // The only thing on the page when printing: the cheque at its real size,
 // placed where the layout's paper, offsets and calibration put it.
+// A batch (job.items) prints one cheque per page, each placed the same way.
 function PrintRoot({ job }) {
   const { p, d, mode } = job;
+  const items = job.items || [d];
   const [pw, ph] = upright(p) ? [p.height, p.width] : [p.width, p.height];
   const page = p.pageMode === "cheque" ? `${pw}mm ${ph}mm` : p.pageMode === "a4" ? "A4" : "letter";
   const onSheet = p.pageMode !== "cheque";
+  // each page's box: a hair under the paper's height, so a page never
+  // spills onto a blank extra one
+  const [sw, sh] = p.pageMode === "cheque" ? [pw, ph] : SHEETS[p.pageMode] || SHEETS.a4;
+  const cheque = (x) => (
+    <div style={{ transformOrigin: "0 0", transform: p.printScale && p.printScale !== 100 ? `scale(${100 / p.printScale})` : undefined }}>
+      <OnSheet p={p} left={(onSheet ? feedAt(p)[0] : 0) + p.calX} top={(onSheet ? feedAt(p)[1] : 0) + p.calY}>
+        <ChequeView p={p} d={x} mode={mode} />
+      </OnSheet>
+    </div>
+  );
   return (
     <div id="cheque-print-root">
       <style>{`
@@ -744,14 +1049,18 @@ function PrintRoot({ job }) {
           html, body { background: #fff !important; height: auto !important; overflow: visible !important; }
           body > *:not(#cheque-print-root) { display: none !important; }
           #cheque-print-root { display: block; position: relative; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          .cheque-print-page { break-after: page; page-break-after: always; }
+          .cheque-print-page:last-child { break-after: auto; page-break-after: auto; }
         }
       `}</style>
       {/* enlarged by as much as the printer shrinks, so it comes out 1:1 */}
-      <div style={{ transformOrigin: "0 0", transform: p.printScale && p.printScale !== 100 ? `scale(${100 / p.printScale})` : undefined }}>
-        <OnSheet p={p} left={(onSheet ? feedAt(p)[0] : 0) + p.calX} top={(onSheet ? feedAt(p)[1] : 0) + p.calY}>
-          <ChequeView p={p} d={d} mode={mode} />
-        </OnSheet>
-      </div>
+      {items.length === 1
+        ? cheque(items[0])
+        : items.map((x, i) => (
+            <div key={i} className="cheque-print-page" style={{ position: "relative", width: `${sw}mm`, height: `${sh - 1}mm`, overflow: "hidden" }}>
+              {cheque(x)}
+            </div>
+          ))}
     </div>
   );
 }

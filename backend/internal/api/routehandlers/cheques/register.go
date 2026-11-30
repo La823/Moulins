@@ -87,8 +87,9 @@ func GetPaymentHandler(db *pgxpool.Pool) http.HandlerFunc {
 	}
 }
 
-// checkPayment validates a payment from the page; the message says what is wrong.
-func checkPayment(in *cheques.PaymentInput, isNew bool) string {
+// checkPayment validates a payment from the page; the message says what is
+// wrong. queued: an edit of a cheque still waiting in the queue.
+func checkPayment(in *cheques.PaymentInput, isNew, queued bool) string {
 	if in.Method == "" {
 		in.Method = "cheque"
 	}
@@ -104,7 +105,14 @@ func checkPayment(in *cheques.PaymentInput, isNew bool) string {
 	if in.Amount <= 0 || math.IsNaN(in.Amount) || in.Amount > 1e11 {
 		return "enter the amount"
 	}
-	if in.Method == "cheque" && (in.ChequeNo == nil || strings.TrimSpace(*in.ChequeNo) == "") {
+	// a queued cheque gets its number when it is printed
+	if isNew && in.Status == "queued" {
+		queued = true
+		if in.Method != "cheque" {
+			return "only cheques can be queued"
+		}
+	}
+	if in.Method == "cheque" && !queued && (in.ChequeNo == nil || strings.TrimSpace(*in.ChequeNo) == "") {
 		return "enter the cheque number"
 	}
 	if !validDate(in.PaymentDate) {
@@ -142,13 +150,25 @@ func savePayment(db *pgxpool.Pool, isNew bool) http.HandlerFunc {
 			http.Error(w, "invalid payment", http.StatusBadRequest)
 			return
 		}
-		if msg := checkPayment(&in, isNew); msg != "" {
-			http.Error(w, msg, http.StatusBadRequest)
-			return
-		}
 		var id int64
+		queued := false
 		if !isNew {
 			id = pathID(r)
+			q, err := cheques.IsQueued(r.Context(), db, id)
+			if errors.Is(err, cheques.ErrNotFound) {
+				http.Error(w, "payment not found", http.StatusNotFound)
+				return
+			}
+			if err != nil {
+				log.Printf("cheque register save %d: %v", id, err)
+				http.Error(w, "could not save payment", http.StatusInternalServerError)
+				return
+			}
+			queued = q
+		}
+		if msg := checkPayment(&in, isNew, queued); msg != "" {
+			http.Error(w, msg, http.StatusBadRequest)
+			return
 		}
 		id, err := cheques.SavePayment(r.Context(), db, id, in, actorID(r))
 		if errors.Is(err, cheques.ErrNotFound) {
@@ -196,6 +216,28 @@ func SetStatusHandler(db *pgxpool.Pool) http.HandlerFunc {
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil || !cheques.Valid(cheques.Statuses, body.Status) {
 			http.Error(w, "unknown status", http.StatusBadRequest)
 			return
+		}
+		// only the queue makes a cheque queued; a queued cheque leaves the
+		// queue by being printed (which gives it its number) or cancelled
+		if body.Status == "queued" {
+			http.Error(w, "cheques are queued from the payment schedule or the cheque writer", http.StatusBadRequest)
+			return
+		}
+		if body.Status != "cancelled" {
+			has, err := cheques.HasChequeNo(r.Context(), db, pathID(r))
+			if errors.Is(err, cheques.ErrNotFound) {
+				http.Error(w, "payment not found", http.StatusNotFound)
+				return
+			}
+			if err != nil {
+				log.Printf("cheque register status: %v", err)
+				http.Error(w, "could not change status", http.StatusInternalServerError)
+				return
+			}
+			if q, _ := cheques.IsQueued(r.Context(), db, pathID(r)); q && !has {
+				http.Error(w, "this cheque is still in the queue: print it from the Cheques page, or edit it to enter its cheque number first", http.StatusBadRequest)
+				return
+			}
 		}
 		err := cheques.SetStatus(r.Context(), db, pathID(r), body.Status, body.Note, actorID(r))
 		if errors.Is(err, cheques.ErrNotFound) {

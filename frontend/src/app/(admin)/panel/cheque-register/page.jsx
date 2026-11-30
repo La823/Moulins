@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
-import InvoicePicker, { PAY_KEY, inr, isNote, outstanding, toLinks } from "@/components/admin/cheques/InvoicePicker";
+import InvoicePicker, { OPEN_BATCH_KEY, PAY_KEY, inr, isNote, outstanding, toLinks } from "@/components/admin/cheques/InvoicePicker";
 import ManufacturerPicker, { forgetManufacturers } from "@/components/admin/cheques/ManufacturerPicker";
 
 // Cheque register (admin only): every payment to a supplier — cheques and
@@ -15,6 +15,7 @@ import ManufacturerPicker, { forgetManufacturers } from "@/components/admin/cheq
 // Backend: internal/cheques/register.go.
 
 const STATUS = {
+  queued: { label: "Queued", cls: "bg-violet-50 text-violet-700" },
   made: { label: "Made", cls: "bg-blue-50 text-blue-700" },
   in_office: { label: "In office", cls: "bg-amber-50 text-amber-800" },
   handed_over: { label: "Handed over", cls: "bg-violet-50 text-violet-700" },
@@ -65,7 +66,7 @@ export default function ChequeRegisterPage() {
       </div>
 
       {tab === "payments" && <PaymentsTab refresh={refresh} onOpen={(id) => setEditing({ id })} say={say} changed={changed} />}
-      {tab === "dues" && <DuesTab refresh={refresh} say={say} onRecord={(draft) => setEditing({ draft })} />}
+      {tab === "dues" && <DuesTab refresh={refresh} say={say} changed={changed} onRecord={(draft) => setEditing({ draft })} />}
       {tab === "suppliers" && <SuppliersTab say={say} />}
 
       {editing && (
@@ -202,7 +203,9 @@ function PaymentsTab({ refresh, onOpen, say, changed }) {
                     {p.payment_date > today() && !["cleared", "cancelled"].includes(p.status) && <span className="block text-xs text-blue-700">post-dated</span>}
                   </td>
                   <td className="px-4 py-2.5 whitespace-nowrap">
-                    <div className="text-gray-900">{p.method === "cheque" ? p.cheque_no : METHODS[p.method]}</div>
+                    <div className="text-gray-900">
+                      {p.method === "cheque" ? p.cheque_no || (p.status === "queued" ? <span className="text-xs text-violet-700">in queue, not printed</span> : "") : METHODS[p.method]}
+                    </div>
                     <div className="text-xs text-gray-400">{p.bank || (p.method === "cheque" ? "" : "")}</div>
                   </td>
                   <td className="px-4 py-2.5 max-w-56">
@@ -428,14 +431,138 @@ function PaymentDrawer({ id, draft, say, onClose, onSaved }) {
 
 // ---- to be paid -----------------------------------------------------------------
 
-function DuesTab({ refresh, say, onRecord }) {
+const addDays = (ymd, n) => {
+  const d = new Date(ymd + "T00:00:00");
+  d.setDate(d.getDate() + n);
+  return d.toLocaleDateString("en-CA");
+};
+const shortDate = (ymd) => new Date(ymd + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+
+// Payment schedule: per supplier, how much falls due when (unpaid invoice
+// amounts by due date), with column totals. Clicking an amount makes one
+// cheque for everything of that supplier due up to the end of that column
+// (overdue included), less its unused debit notes, and puts it in the cheque
+// batch.
+function Schedule({ dues, now, queue, busy, onOpenQueue, onCheque }) {
+  // what each supplier already has waiting in the cheque queue
+  const queuedFor = {};
+  for (const q of queue) {
+    const k = q.manufacturer_id || "party:" + q.payee;
+    queuedFor[k] = (queuedFor[k] || 0) + q.amount;
+  }
+  const queueTotal = queue.reduce((t, q) => t + q.amount, 0);
+  const cols = [
+    { label: "Overdue", sub: `before ${shortDate(now)}`, last: addDays(now, -1) },
+    { label: "Next 7 days", sub: `till ${shortDate(addDays(now, 6))}`, last: addDays(now, 6) },
+    { label: "8–15 days", sub: `till ${shortDate(addDays(now, 14))}`, last: addDays(now, 14) },
+    { label: "16–30 days", sub: `till ${shortDate(addDays(now, 29))}`, last: addDays(now, 29) },
+    { label: "31–60 days", sub: `till ${shortDate(addDays(now, 59))}`, last: addDays(now, 59) },
+    { label: "Later", sub: "", last: "9999-12-31" },
+  ];
+  const colOf = (v) => {
+    const due = v.due_on || "9999-12-31";
+    return cols.findIndex((c) => due <= c.last);
+  };
+  const rows = dues.map((s) => {
+    const amt = cols.map(() => 0);
+    for (const v of s.invoices) amt[colOf(v)] += outstanding(v);
+    return { s, amt };
+  });
+  const colTotals = cols.map((_, i) => rows.reduce((t, r) => t + r.amt[i], 0));
+  const credits = dues.reduce((t, s) => t + s.credits, 0);
+  const balance = dues.reduce((t, s) => t + s.balance, 0);
+  // bills due up to column i (all of them with i = null), plus the notes
+  const pick = (s, i) => [...s.invoices.filter((v) => i === null || colOf(v) <= i), ...s.notes];
+  const cell = (s, i, v) =>
+    v > 0.5 ? (
+      <button
+        onClick={() => onCheque(s, pick(s, i))}
+        disabled={busy}
+        title={`Cheque for ${s.name}: everything due up to ${i === null ? "the last bill" : cols[i].label.toLowerCase()}${s.credits > 0 ? ", less debit notes" : ""} → cheque queue`}
+        className={`hover:underline ${i === 0 ? "text-red-600 font-medium" : "text-gray-900"}`}
+      >
+        {inr(v)}
+      </button>
+    ) : (
+      <span className="text-gray-300">—</span>
+    );
+
+  return (
+    <div className="mx-4 mt-3 border border-gray-200 rounded-lg overflow-x-auto">
+      <div className="px-3 py-2 bg-gray-50 text-sm flex flex-wrap items-baseline gap-x-3">
+        <span className="font-medium text-gray-900">Payment schedule</span>
+        <span className="text-xs text-gray-500">
+          Unpaid bills by due date. Click an amount to make one cheque for everything due up to then (overdue included, less debit notes). It goes into the
+          cheque queue and the Cheque Register as Queued, and its bills leave this table.
+        </span>
+        <button onClick={onOpenQueue} className="ml-auto px-3 py-1 bg-gray-900 text-white rounded text-xs font-medium hover:bg-gray-800 whitespace-nowrap">
+          Cheque queue{queue.length ? ` (${queue.length} · ${inr(queueTotal)})` : ""} →
+        </button>
+      </div>
+      <table className="w-full text-sm">
+        <thead className="text-xs text-gray-500 border-b border-gray-200">
+          <tr>
+            <th className="text-left font-medium px-3 py-2">Supplier</th>
+            <th className="text-right font-medium px-2 py-2">Credit</th>
+            {cols.map((c) => (
+              <th key={c.label} className="text-right font-medium px-2 py-2 whitespace-nowrap">
+                {c.label}
+                {c.sub && <span className="block font-normal text-gray-400">{c.sub}</span>}
+              </th>
+            ))}
+            <th className="text-right font-medium px-2 py-2">Debit notes</th>
+            <th className="text-right font-medium px-3 py-2">Total to pay</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-gray-100">
+          {rows.map(({ s, amt }) => (
+            <tr key={s.manufacturer_id || s.name}>
+              <td className="px-3 py-1.5 text-gray-900">
+                {s.name}
+                {queuedFor[s.manufacturer_id || "party:" + s.name] > 0 && (
+                  <span className="ml-2 px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 text-xs" title="Already waiting in the cheque queue">
+                    {inr(queuedFor[s.manufacturer_id || "party:" + s.name])} queued
+                  </span>
+                )}
+              </td>
+              <td className="px-2 py-1.5 text-right whitespace-nowrap text-gray-500">
+                {s.credit_days != null ? `${s.credit_days}d` : "—"}
+                {s.credit_default && <span className="text-gray-300" title="No credit period set for this manufacturer: the default is used"> *</span>}
+              </td>
+              {amt.map((v, i) => (
+                <td key={i} className="px-2 py-1.5 text-right whitespace-nowrap">{cell(s, i, v)}</td>
+              ))}
+              <td className="px-2 py-1.5 text-right whitespace-nowrap text-emerald-700">{s.credits > 0.5 ? `−${inr(s.credits)}` : ""}</td>
+              <td className="px-3 py-1.5 text-right whitespace-nowrap font-medium">{cell(s, null, s.balance)}</td>
+            </tr>
+          ))}
+        </tbody>
+        <tfoot className="border-t-2 border-gray-200 bg-gray-50 font-medium">
+          <tr>
+            <td className="px-3 py-2 text-gray-900">Total</td>
+            <td></td>
+            {colTotals.map((v, i) => (
+              <td key={i} className={`px-2 py-2 text-right whitespace-nowrap ${i === 0 && v > 0.5 ? "text-red-600" : "text-gray-900"}`}>{v > 0.5 ? inr(v) : "—"}</td>
+            ))}
+            <td className="px-2 py-2 text-right whitespace-nowrap text-emerald-700">{credits > 0.5 ? `−${inr(credits)}` : ""}</td>
+            <td className="px-3 py-2 text-right whitespace-nowrap text-gray-900">{inr(balance)}</td>
+          </tr>
+        </tfoot>
+      </table>
+      <p className="px-3 py-2 text-xs text-gray-400">* no credit period set for this manufacturer, so the default (60 days) is used. Set one in the Manufacturers tab.</p>
+    </div>
+  );
+}
+
+function DuesTab({ refresh, say, changed, onRecord }) {
   const router = useRouter();
   const [data, setData] = useState(null);
   const [older, setOlder] = useState(false);
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
-  // ticked invoices and notes, all from one supplier (a cheque has one payee)
-  const [picked, setPicked] = useState({ supplier: null, keys: {} });
+  // ticked invoices and notes, across any number of suppliers (invoice keys
+  // are unique across suppliers)
+  const [picked, setPicked] = useState({ keys: {} });
   const [fromEdit, setFromEdit] = useState(null);
 
   useEffect(() => {
@@ -451,8 +578,8 @@ function DuesTab({ refresh, say, onRecord }) {
       if (older) qs.set("older", "1");
       if (q.trim()) qs.set("search", q.trim());
       try {
-        const d = await apiFetch(`/admin/cheques/dues?${qs}`);
-        if (!off) setData(d);
+        const [d, q] = await Promise.all([apiFetch(`/admin/cheques/dues?${qs}`), apiFetch("/admin/cheques/queue")]);
+        if (!off) setData({ ...d, queue: q.queue || [] });
       } catch (e) {
         if (!off) say(e.message || "Could not load", true);
       }
@@ -467,13 +594,23 @@ function DuesTab({ refresh, say, onRecord }) {
   const now = today();
   const toggle = (s, invs, on) =>
     setPicked((p) => {
-      const keys = p.supplier === keyOf(s) ? { ...p.keys } : {};
+      const keys = { ...p.keys };
       for (const v of invs) keys[v.invoice_key] = on;
-      return { supplier: keyOf(s), keys };
+      return { keys };
     });
-  const supplier = dues.find((s) => keyOf(s) === picked.supplier);
-  const sel = supplier ? [...supplier.invoices, ...supplier.notes].filter((v) => picked.keys[v.invoice_key]) : [];
-  const selTotal = sel.reduce((t, v) => t + (isNote(v) ? -1 : 1) * outstanding(v), 0);
+  // each supplier with something ticked: one cheque each
+  const groups = dues
+    .map((s) => {
+      const vs = [...s.invoices, ...s.notes].filter((v) => picked.keys[v.invoice_key]);
+      return { s, sel: vs, total: vs.reduce((t, v) => t + (isNote(v) ? -1 : 1) * outstanding(v), 0) };
+    })
+    .filter((g) => g.sel.length);
+  // Write cheque / Record payment work on one supplier at a time
+  const supplier = groups.length === 1 ? groups[0].s : null;
+  const sel = supplier ? groups[0].sel : [];
+  const selTotal = supplier ? groups[0].total : 0;
+  const pickedCount = groups.reduce((n, g) => n + g.sel.length, 0);
+  const pickedTotal = groups.reduce((t, g) => t + Math.max(0, g.total), 0);
   const totals = dues.reduce((t, s) => ({ out: t.out + s.outstanding, overdue: t.overdue + s.overdue, credits: t.credits + s.credits }), { out: 0, overdue: 0, credits: 0 });
 
   const saveFrom = async () => {
@@ -492,6 +629,54 @@ function DuesTab({ refresh, say, onRecord }) {
     } catch {}
     router.push("/panel/cheques");
   };
+
+  // One cheque per ticked supplier into the cheque batch (kept in this
+  // browser), then over to the Cheques page's Batch tab. Invoices already in
+  // the batch are left out, so nothing goes on two cheques.
+  // One cheque per supplier into the cheque queue, on the server: each is
+  // recorded in the register straight away as Queued (no cheque number yet)
+  // with the bills it pays, so those bills leave this list and can't go on a
+  // second cheque. The Cheques page prints the queue.
+  const [queueing, setQueueing] = useState(false);
+  const addToQueue = async (list = groups) => {
+    if (queueing) return;
+    setQueueing(true);
+    const skipped = [];
+    const added = [];
+    for (const g of list) {
+      const links = g.sel.map((v) => ({ invoice_key: v.invoice_key, amount: (isNote(v) ? -1 : 1) * Math.round(outstanding(v) * 100) / 100 }));
+      const total = Math.round(links.reduce((t, l) => t + l.amount, 0) * 100) / 100;
+      if (!g.sel.some((v) => !isNote(v)) || total <= 0) {
+        skipped.push(`${g.s.name} (the debit notes cover it)`);
+        continue;
+      }
+      try {
+        await apiFetch("/admin/cheques/register", {
+          method: "POST",
+          body: JSON.stringify({
+            method: "cheque", status: "queued", payment_date: today(), payee: g.s.name,
+            manufacturer_id: g.s.manufacturer_id || null, other_payee: !g.s.manufacturer_id, amount: total, ac_payee: true,
+            invoices: links,
+          }),
+        });
+        added.push(`${g.s.name} ${inr(total)}`);
+      } catch (e) {
+        skipped.push(`${g.s.name} (${e.message || "error"})`);
+      }
+    }
+    setQueueing(false);
+    setPicked({ keys: {} });
+    if (added.length) changed();
+    if (skipped.length) say(`${added.length ? `Queued ${added.join(", ")}. ` : ""}Not queued: ${skipped.join(", ")}`, true);
+    else say(`Cheque${added.length > 1 ? "s" : ""} for ${added.join(", ")} added to the cheque queue and the register`);
+  };
+  const openQueue = () => {
+    try {
+      sessionStorage.setItem(OPEN_BATCH_KEY, "1");
+    } catch {}
+    router.push("/panel/cheques");
+  };
+  const queue = data?.queue || [];
 
   return (
     <div className="bg-white rounded-xl border border-gray-200">
@@ -522,16 +707,29 @@ function DuesTab({ refresh, say, onRecord }) {
       </div>
       <p className="px-4 pt-3 text-xs text-gray-400">
         Marg purchase invoices not yet fully paid, and debit notes not yet taken off a cheque. Due = invoice date + the supplier&apos;s credit period.
-        Invoices dated before the date above count as settled. Tick a supplier&apos;s invoices (and notes) to write one cheque for them.
+        Invoices dated before the date above count as settled. Tick a supplier&apos;s invoices (and notes) to write one cheque for them, or tick several suppliers and add them to the cheque queue (one cheque each) to print together.
       </p>
 
-      {sel.length > 0 && (
+      {groups.length > 0 && (
         <div className="sticky top-0 z-10 mx-4 mt-3 flex flex-wrap items-center gap-3 bg-gray-900 text-white rounded-lg px-4 py-2.5 text-sm">
-          <span>{supplier.name} · {sel.length} ticked · cheque for {inr(Math.max(0, selTotal))}</span>
-          <button onClick={writeCheque} className="px-3 py-1 bg-white text-gray-900 rounded font-medium">Write cheque</button>
-          <button onClick={() => onRecord(draft())} className="px-3 py-1 border border-white/40 rounded">Record payment</button>
-          <button onClick={() => setPicked({ supplier: null, keys: {} })} className="text-white/60 ml-auto">Clear</button>
+          {supplier ? (
+            <>
+              <span>{supplier.name} · {sel.length} ticked · cheque for {inr(Math.max(0, selTotal))}</span>
+              <button onClick={writeCheque} className="px-3 py-1 bg-white text-gray-900 rounded font-medium">Write cheque</button>
+              <button onClick={() => onRecord(draft())} className="px-3 py-1 border border-white/40 rounded">Record payment</button>
+            </>
+          ) : (
+            <span>{groups.length} suppliers · {pickedCount} ticked · {groups.length} cheques for {inr(pickedTotal)}</span>
+          )}
+          <button onClick={() => addToQueue()} disabled={queueing} className={`px-3 py-1 rounded font-medium disabled:opacity-60 ${supplier ? "border border-white/40" : "bg-white text-gray-900"}`}>
+            {queueing ? "Adding…" : `Add to cheque queue${groups.length > 1 ? ` (${groups.length})` : ""}`}
+          </button>
+          <button onClick={() => setPicked({ keys: {} })} className="text-white/60 ml-auto">Clear</button>
         </div>
+      )}
+
+      {data && (dues.length > 0 || queue.length > 0) && (
+        <Schedule dues={dues} now={now} queue={queue} busy={queueing} onOpenQueue={openQueue} onCheque={(s, sel) => addToQueue([{ s, sel }])} />
       )}
 
       {!data ? (
@@ -541,15 +739,14 @@ function DuesTab({ refresh, say, onRecord }) {
       ) : (
         <div className="p-4 space-y-4">
           {dues.map((s) => {
-            const mine = picked.supplier === keyOf(s);
-            const allOn = mine && s.invoices.every((v) => picked.keys[v.invoice_key]);
+            const allOn = s.invoices.length > 0 && s.invoices.every((v) => picked.keys[v.invoice_key]);
             return (
               <div key={keyOf(s)} className="border border-gray-200 rounded-lg overflow-x-auto">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2 bg-gray-50 text-sm">
                   <input type="checkbox" checked={allOn} onChange={() => toggle(s, s.invoices, !allOn)} />
                   <span className="font-medium text-gray-900">{s.name}</span>
                   <span className="text-xs text-gray-400">
-                    {s.manufacturer_code || "not linked to a manufacturer"} · {s.credit_days != null ? `${s.credit_days} days credit` : "no credit period set"}
+                    {s.manufacturer_code || "not linked to a manufacturer"} · {s.credit_days != null ? `${s.credit_days} days credit${s.credit_default ? " (default)" : ""}` : "no credit period set"}
                   </span>
                   <span className="ml-auto text-gray-700">
                     {s.overdue > 0 && <span className="text-red-600 mr-3">overdue {inr(s.overdue)}</span>}
@@ -576,7 +773,7 @@ function DuesTab({ refresh, say, onRecord }) {
                       return (
                         <tr key={v.invoice_key} className={`align-top ${note ? "bg-emerald-50/40" : ""}`}>
                           <td className="px-2 py-2 text-center">
-                            <input type="checkbox" checked={mine && !!picked.keys[v.invoice_key]} onChange={(e) => toggle(s, [v], e.target.checked)} />
+                            <input type="checkbox" checked={!!picked.keys[v.invoice_key]} onChange={(e) => toggle(s, [v], e.target.checked)} />
                           </td>
                           <td className={`px-2 py-2 ${note ? "text-emerald-700" : "text-gray-900"}`}>{note ? "Debit note" : v.supplier_bill_no || "—"}</td>
                           <td className="px-2 py-2 text-gray-500">{v.marg_no}</td>

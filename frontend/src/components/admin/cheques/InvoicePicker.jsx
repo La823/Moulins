@@ -9,6 +9,10 @@ import { apiFetch } from "@/lib/api";
 
 // Invoices handed from the register's "To be paid" list to the cheque writer.
 export const PAY_KEY = "cheques.payInvoices";
+// The cheque batch kept in this browser (cheques page), and the flag the
+// register sets to open the Batch tab after adding to it.
+export const BATCH_KEY = "cheques.batch";
+export const OPEN_BATCH_KEY = "cheques.openBatch";
 
 export const inr = (v) =>
   "₹" + (Number(v) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });

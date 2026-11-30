@@ -133,11 +133,11 @@ function Vouchers({ fy }) {
         <div className="flex gap-2 flex-wrap items-center">
           <label className="text-xs text-gray-500 flex items-center gap-1.5">
             From
-            <input type="date" value={from} min="2025-04-01" max="2026-03-31" onChange={(e) => reset(setFrom)(e.target.value)} className="px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900" />
+            <input type="date" value={from} min={fyRange(fy).from} max={fyRange(fy).to} onChange={(e) => reset(setFrom)(e.target.value)} className="px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900" />
           </label>
           <label className="text-xs text-gray-500 flex items-center gap-1.5">
             To
-            <input type="date" value={to} min="2025-04-01" max="2026-03-31" onChange={(e) => reset(setTo)(e.target.value)} className="px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900" />
+            <input type="date" value={to} min={fyRange(fy).from} max={fyRange(fy).to} onChange={(e) => reset(setTo)(e.target.value)} className="px-2 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900" />
           </label>
           <form
             onSubmit={(e) => {
