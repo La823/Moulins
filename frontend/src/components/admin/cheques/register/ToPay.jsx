@@ -8,17 +8,17 @@
 // Bills dated before the "settled before" date count as paid (both views,
 // one setting on the server: dues_from).
 
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ArrowDown, ArrowUp, ArrowUpDown, Banknote, CalendarDays, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Factory,
+  ArrowDown, ArrowUp, ArrowUpDown, Banknote, CalendarDays, CalendarRange, Check, CircleAlert, CircleCheck, CircleDashed, FileCheck2, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Factory,
   FileMinus, Landmark, Layers, PenLine, Plus, Receipt, SlidersHorizontal, X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
 import { PAY_KEY, isNote, outstanding } from "@/components/admin/cheques/InvoicePicker";
 import {
-  Btn, Chip, DateRangeButton, DueText, Empty, InfoTip, METHODS, Money, Popover, STATUS, STATUS_KEYS, SearchBox, Segmented, StatusBadge,
+  Btn, Chip, DateField, DateRangeButton, DueText, Empty, InfoTip, METHODS, Money, Popover, STATUS, STATUS_KEYS, SearchBox, Segmented, StatusBadge,
   cardCls, inputCls, smallInputCls, thCls,
 } from "@/components/admin/cheques/ui";
 import { addDays, fmtDate, fmtDateLong, inr, today } from "@/lib/chequeFormat";
@@ -40,14 +40,14 @@ export default function ToPayTab({ view, setView, intent, counter, openCounter, 
     <div className={cardCls}>
       <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-center gap-2.5">
         <SearchBox value={search} onChange={setSearch} placeholder="Search supplier, bill no., cheque no." className="w-full sm:w-80" />
-        <Segmented value={view} onChange={setView} options={[["bills", "Bill list", null, Receipt], ["supplier", "By supplier", null, Factory]]} />
+        <Segmented value={view} onChange={setView} options={[["bills", "Bill list", null, Receipt], ["months", "By month", null, CalendarRange], ["supplier", "By supplier", null, Factory]]} />
         <div className="ml-auto">
           <SettledBefore from={from} older={older} setOlder={setOlder} say={say} onSaved={changed} />
         </div>
       </div>
-      {view === "bills" ? (
+      {view === "bills" || view === "months" ? (
         <BillsView
-          key={intent.n} intent={intent} q={q} older={older} onFrom={setFrom} counter={counter} setCounter={setCounter} openCounter={openCounter}
+          key={intent.n} intent={intent} byMonth={view === "months"} q={q} older={older} onFrom={setFrom} counter={counter} setCounter={setCounter} openCounter={openCounter}
           say={say} changed={changed} refresh={refresh} onOpen={onOpen}
         />
       ) : (
@@ -151,7 +151,7 @@ function sortBills(list, { key, dir }) {
     .map((x) => x.b);
 }
 
-function BillsView({ intent, q, older, onFrom, counter, setCounter, openCounter, say, changed, refresh, onOpen }) {
+function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, openCounter, say, changed, refresh, onOpen }) {
   const [data, setData] = useState(null);
   const [show, setShow] = useState(intent.show ?? "unpaid");
   const [making, setMaking] = useState(""); // invoice_key of the cheque being made
@@ -183,7 +183,16 @@ function BillsView({ intent, q, older, onFrom, counter, setCounter, openCounter,
   const now = today();
   const suppliers = [...new Set(all.map((b) => b.supplier))].sort((a, b) => a.localeCompare(b));
   const bankNames = [...new Set(all.flatMap((b) => b.payments.map((x) => x.bank)).filter(Boolean))].sort();
-  const bills = sortBills(filterBills(all, f, now), sort);
+  // by month: newest month first, each with its count and totals
+  const bills = sortBills(filterBills(all, f, now), byMonth && sort.key !== "date" ? { key: "date", dir: -1 } : sort);
+  const monthTotals = {};
+  if (byMonth)
+    for (const b of bills) {
+      const t = (monthTotals[b.bill_date.slice(0, 7)] ||= { n: 0, total: 0, left: 0 });
+      t.n++;
+      t.total += b.total;
+      t.left += Math.max(0, b.remaining);
+    }
   const unpaidTotal = bills.reduce((t, b) => t + Math.max(0, b.remaining), 0);
   const billTotal = bills.reduce((t, b) => t + b.total, 0);
 
@@ -323,14 +332,31 @@ function BillsView({ intent, q, older, onFrom, counter, setCounter, openCounter,
                 {head("billno", "Bill no.")}
                 {head("amount", "Amount", true)}
                 {head("due", "Due")}
-                {head("cheque", "Cheque")}
+                <th className={`${thCls} text-left`}>Payment</th>
+                {head("cheque", "Paid by")}
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {bills.map((b) => {
+              {bills.map((b, i) => {
                 const open = b.remaining > 0.5;
+                const ym = b.bill_date.slice(0, 7);
+                const mt = byMonth && ym !== bills[i - 1]?.bill_date.slice(0, 7) ? monthTotals[ym] : null;
                 return (
-                  <tr key={b.invoice_key} className="hover:bg-gray-50/60">
+                  <Fragment key={b.invoice_key}>
+                  {mt && (
+                    <tr className="bg-navy-50/70">
+                      <td colSpan={7} className="px-4 py-2.5">
+                        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                          <span className="text-[14px] font-semibold text-navy-900">
+                            {new Date(ym + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" })}
+                          </span>
+                          <span className="text-[13px] text-gray-600 tabular-nums">{mt.n} bill{mt.n === 1 ? "" : "s"} · <Money v={mt.total} /></span>
+                          {mt.left > 0.5 && <span className="text-[13px] text-amber-700 font-medium tabular-nums">to pay <Money v={mt.left} /></span>}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  <tr className="hover:bg-gray-50/60">
                     <td className="px-4 py-3 whitespace-nowrap text-gray-600 tabular-nums" title={fmtDateLong(b.bill_date)}>{fmtDate(b.bill_date)}</td>
                     <td className="px-4 py-3 text-gray-900 font-medium">{b.supplier}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-gray-700 tabular-nums" title={b.marg_no ? `Marg ${b.marg_no}` : ""}>{b.supplier_bill_no || b.marg_no || "—"}</td>
@@ -339,29 +365,34 @@ function BillsView({ intent, q, older, onFrom, counter, setCounter, openCounter,
                       {b.used > 0.5 && open && <div className="text-[12px] text-amber-700 tabular-nums">{inr(b.remaining)} left</div>}
                     </td>
                     <td className="px-4 py-3">{open ? <DueText due={b.due_on} now={now} /> : <span className="text-gray-300">—</span>}</td>
+                    <td className="px-4 py-3"><PayState b={b} /></td>
                     <td className="px-4 py-2.5">
                       <div className="flex flex-col items-start gap-1.5">
                         {b.payments.map((x) => (
                           <button key={x.id} type="button" onClick={() => onOpen(x.id)} className="group inline-flex items-center gap-2 text-left">
-                            <StatusBadge s={x.status} size="sm" />
+                            <StatusBadge s={x.status} method={x.method} size="sm" />
                             <span className="font-medium text-gray-900 group-hover:underline tabular-nums">
-                              {x.method === "cheque" ? (x.cheque_no ? `#${x.cheque_no}` : "No number yet") : METHODS[x.method] || x.method}
+                              {x.method === "cheque" ? (x.cheque_no ? `#${x.cheque_no}` : "No number yet") : x.date ? fmtDate(x.date) : METHODS[x.method] || x.method}
                             </span>
                             {x.bank && <span className="text-[12px] text-gray-500">{x.bank}</span>}
                           </button>
                         ))}
                         {(open || b.payments.some((x) => x.status === "queued" && !x.cheque_no)) && (
-                          <Btn
-                            size="sm" icon={Plus} busy={making === b.invoice_key} disabled={!!making && making !== b.invoice_key}
-                            onClick={() => makeCheque(b)}
-                            title={counter?.next_no ? `Make cheque #${counter.next_no}${counter.bank ? ` (${counter.bank})` : ""} for ${inr(b.remaining)} and queue it for printing` : "Set the next cheque number first"}
-                          >
-                            {open ? "Cheque" : "Give it a number"}
-                          </Btn>
+                          <div className="flex items-center gap-1">
+                            <Btn
+                              size="sm" icon={Plus} busy={making === b.invoice_key} disabled={!!making && making !== b.invoice_key}
+                              onClick={() => makeCheque(b)}
+                              title={counter?.next_no ? `Make cheque #${counter.next_no}${counter.bank ? ` (${counter.bank})` : ""} for ${inr(b.remaining)} and queue it for printing` : "Set the next cheque number first"}
+                            >
+                              {open ? "Cheque" : "Give it a number"}
+                            </Btn>
+                            {open && <PaidBy b={b} say={say} changed={changed} />}
+                          </div>
                         )}
                       </div>
                     </td>
                   </tr>
+                  </Fragment>
                 );
               })}
             </tbody>
@@ -771,5 +802,113 @@ function ConfirmQueue({ ask, counter, busy, onCancel, onOk }) {
         </div>
       </div>
     </div>
+  );
+}
+
+// Where a bill stands: unpaid, part paid, its cheque in the print queue or
+// given out, or paid (by cheque cleared, or cash, NEFT, UPI…).
+const PAY_STATES = {
+  unpaid: { label: "Unpaid", icon: CircleDashed, cls: "bg-gray-100 text-gray-600 ring-gray-200" },
+  part: { label: "Part paid", icon: CircleAlert, cls: "bg-amber-50 text-amber-800 ring-amber-200" },
+  queued: { label: "In print queue", icon: Layers, cls: "bg-slate-100 text-slate-700 ring-slate-300/60" },
+  given: { label: "Cheque given", icon: FileCheck2, cls: "bg-blue-50 text-blue-700 ring-blue-200" },
+  paid: { label: "Paid", icon: CircleCheck, cls: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
+};
+function PayState({ b }) {
+  const ps = b.payments;
+  const k = !ps.length ? (b.remaining > 0.5 ? "unpaid" : "paid")
+    : b.remaining > 0.5 ? "part"
+    : ps.some((x) => x.status === "queued") ? "queued"
+    : ps.some((x) => x.method === "cheque" && x.status !== "cleared") ? "given"
+    : "paid";
+  const S = PAY_STATES[k];
+  return (
+    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full ring-1 ring-inset text-[12px] font-medium whitespace-nowrap ${S.cls}`}>
+      <S.icon className="size-3.5" /> {S.label}
+    </span>
+  );
+}
+
+// A bill paid another way than by cheque — cash, NEFT, RTGS, IMPS, UPI or
+// other: recorded in the register as paid, against this bill.
+const OTHER_METHODS = Object.entries(METHODS).filter(([k]) => k !== "cheque");
+
+function PaidBy({ b, say, changed }) {
+  const [method, setMethod] = useState("cash");
+  const [date, setDate] = useState(today());
+  const [amount, setAmount] = useState(Math.max(0, b.remaining).toFixed(2));
+  const [note, setNote] = useState("");
+  const [status, setStatus] = useState("cleared");
+  const [busy, setBusy] = useState(false);
+
+  const save = async (close) => {
+    const amt = Number(amount);
+    if (!(amt > 0)) return say("Enter the amount paid", true);
+    setBusy(true);
+    try {
+      await apiFetch("/admin/cheques/register", {
+        method: "POST",
+        body: JSON.stringify({
+          method, status, payment_date: date || null, payee: b.supplier,
+          manufacturer_id: b.manufacturer_id || null, other_payee: !b.manufacturer_id, marg_party_code: b.party_code || null,
+          amount: amt, invoices: [{ invoice_key: b.invoice_key, amount: Math.min(amt, Math.max(0, b.remaining)) }], remark: note,
+        }),
+      });
+      say(`${b.supplier}: ${inr(amt)} by ${METHODS[method]} recorded${status === "made" ? " as initiated" : " as paid"}`);
+      close();
+      changed();
+    } catch (e) {
+      say(e.message || "Could not record the payment", true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Popover
+      align="right" width="w-80"
+      button={({ toggle }) => (
+        <Btn size="sm" variant="ghost" icon={Banknote} onClick={toggle} title="Paid another way: cash, NEFT, UPI…">
+          Paid by <ChevronDown className="size-3.5" />
+        </Btn>
+      )}
+    >
+      {({ close }) => (
+        <div>
+          <div className="text-[14px] font-semibold text-gray-900">Paid another way</div>
+          <p className="text-[12px] text-gray-500 mb-3 truncate">{b.supplier} · bill {b.supplier_bill_no || b.marg_no}</p>
+          <div className="text-[12px] font-medium text-gray-600 mb-1.5">How was it paid?</div>
+          <div className="flex flex-wrap gap-1.5 mb-3">
+            {OTHER_METHODS.map(([k, l]) => (
+              <button key={k} type="button" onClick={() => setMethod(k)}
+                className={`h-7 px-2.5 rounded-full text-[12px] font-medium border transition-colors ${method === k ? "bg-navy-900 text-white border-navy-900" : "bg-white text-gray-600 border-gray-200 hover:border-gray-400"}`}>
+                {l}
+              </button>
+            ))}
+          </div>
+          <div className="text-[12px] font-medium text-gray-600 mb-1">Status</div>
+          <select value={status} onChange={(e) => setStatus(e.target.value)} className={`${smallInputCls} w-full mb-3`}>
+            <option value="cleared">Paid</option>
+            <option value="made">Initiated, not confirmed yet</option>
+          </select>
+          <div className="text-[12px] font-medium text-gray-600 mb-1">Date</div>
+          <DateField value={date} onChange={setDate} quick={[0, -1, -2, -7]} postDatedHint={false} />
+          <div className="grid grid-cols-2 gap-2 mt-3">
+            <div>
+              <div className="text-[12px] font-medium text-gray-600 mb-1">Amount (₹)</div>
+              <input value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" className={`${smallInputCls} w-full tabular-nums`} />
+            </div>
+            <div>
+              <div className="text-[12px] font-medium text-gray-600 mb-1">Reference</div>
+              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="UTR, receipt…" className={`${smallInputCls} w-full`} />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 mt-4">
+            <Btn size="sm" onClick={close}>Cancel</Btn>
+            <Btn size="sm" variant="primary" icon={Check} busy={busy} onClick={() => save(close)}>{status === "made" ? "Record" : "Mark paid"}</Btn>
+          </div>
+        </div>
+      )}
+    </Popover>
   );
 }

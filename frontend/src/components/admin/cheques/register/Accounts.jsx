@@ -219,7 +219,7 @@ function BillsAndCheques({ d, onOpen }) {
                     <div className="flex flex-col items-start gap-1.5">
                       {b.payments.map((x) => (
                         <button key={x.id} type="button" onClick={() => onOpen(x.id)} className="group inline-flex items-center gap-2 text-left">
-                          <StatusBadge s={x.status} size="sm" />
+                          <StatusBadge s={x.status} method={x.method} size="sm" />
                           <span className="font-medium text-gray-900 group-hover:underline tabular-nums">
                             {x.method === "cheque" ? (x.cheque_no ? `#${x.cheque_no}` : "No number yet") : METHODS[x.method] || x.method}
                           </span>
@@ -344,7 +344,7 @@ function MatchGroup({ kind, items, onOpen, folded }) {
                   <td className="px-4 py-2.5 text-right">
                     {x.marg_amount == null ? <span className="text-gray-300">—</span> : <Money v={x.marg_amount} className={Math.abs(x.marg_amount - x.amount) < 1 ? "text-gray-700" : "text-amber-700 font-semibold"} />}
                   </td>
-                  <td className="px-4 py-2.5"><StatusBadge s={x.status} size="sm" /></td>
+                  <td className="px-4 py-2.5"><StatusBadge s={x.status} method={x.method} size="sm" /></td>
                 </tr>
               ),
             )}

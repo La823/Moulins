@@ -355,6 +355,22 @@ func BillsHandler(db *pgxpool.Pool) http.HandlerFunc {
 	}
 }
 
+// GET /admin/cheques/summary?older=1 — the summary cards: what is owed and
+// when it falls due (overdue, 7 and 30 days), the print queue, post-dated
+// cheques. One quick query, from the same start date as To pay.
+func SummaryHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		from := cheques.Setting(r.Context(), db, duesFromKey, "2026-10-01")
+		s, err := cheques.GetSummary(r.Context(), db, from, r.URL.Query().Get("older") == "1")
+		if err != nil {
+			log.Printf("cheque summary: %v", err)
+			http.Error(w, "could not load the summary", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, s)
+	}
+}
+
 // GET /admin/cheques/bills/settings — the one-click cheque counter: {bank, next_no}.
 func BillChequeSettingsHandler(db *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

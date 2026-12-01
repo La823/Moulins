@@ -26,6 +26,20 @@ export const FLOW = ["made", "in_office", "handed_over", "cleared"];
 export const REGISTER_BANKS = ["HDFC", "ICICI BANK", "Indian Bank"];
 export const METHODS = { cheque: "Cheque", neft: "NEFT", rtgs: "RTGS", imps: "IMPS", upi: "UPI", cash: "Cash", other: "Other" };
 
-export function StatusBadge(props) {
+// A payment not by cheque has no cheque steps: it is paid, or sent and not
+// yet confirmed (stored as cleared / made).
+export const NONCHEQUE_STATUS = {
+  cleared: { label: "Paid", icon: CircleCheck, cls: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
+  made: { label: "Initiated", icon: Hourglass, cls: "bg-amber-50 text-amber-800 ring-amber-200" },
+};
+
+// A payment's status. method: a payment not by cheque (cash, NEFT, UPI…)
+// that is done reads "Paid · Cash" rather than a cheque's "Cleared".
+export function StatusBadge({ method, ...props }) {
+  if (method && method !== "cheque" && NONCHEQUE_STATUS[props.s]) {
+    const x = NONCHEQUE_STATUS[props.s];
+    const map = { [props.s]: { ...x, label: `${x.label} · ${METHODS[method] || method}` } };
+    return <KitStatusBadge map={map} {...props} />;
+  }
   return <KitStatusBadge map={STATUS} {...props} />;
 }

@@ -140,7 +140,9 @@ export default function PaymentsTab({ intent, refresh, onOpen, say, changed }) {
             <tbody className="divide-y divide-gray-100">
               {data.payments.map((p) => {
                 const pd = p.payment_date > now && !["cleared", "cancelled"].includes(p.status);
-                const next = NEXT_STATUS[p.status];
+                // a cheque moves through its steps; a transfer, cash or UPI is only initiated → paid
+                const next = p.method === "cheque" ? NEXT_STATUS[p.status] : p.status === "made" ? "cleared" : null;
+                const nextLabel = next && (p.method !== "cheque" && next === "cleared" ? "Paid" : STATUS[next].label);
                 return (
                   <tr key={p.id} onClick={() => onOpen(p.id)} className="group hover:bg-gray-50/70 cursor-pointer">
                     <td className="px-4 py-3 whitespace-nowrap" title={fmtDateLong(p.payment_date)}>
@@ -176,12 +178,12 @@ export default function PaymentsTab({ intent, refresh, onOpen, say, changed }) {
                     </td>
                     <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-1.5">
-                        <StatusBadge s={p.status} size="sm" />
+                        <StatusBadge s={p.status} method={p.method} size="sm" />
                         {next && (
                           <button type="button" onClick={() => step(p, next)} disabled={stepping === p.id}
-                            title={`Mark ${STATUS[next].label.toLowerCase()}`}
+                            title={`Mark ${nextLabel?.toLowerCase()}`}
                             className="inline-flex items-center gap-1 h-6 px-2 rounded-full text-[12px] font-medium text-gray-500 border border-dashed border-gray-300 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-gray-900 hover:border-gray-500 transition-opacity disabled:opacity-40">
-                            <ArrowRight className="size-3" /> {STATUS[next].label}
+                            <ArrowRight className="size-3" /> {nextLabel}
                           </button>
                         )}
                       </div>

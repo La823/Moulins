@@ -291,6 +291,7 @@ type PaymentInput struct {
 	OtherPayee      bool          `json:"other_payee"` // paid to someone who isn't a manufacturer (rent, salary, …)
 	AcPayee         *bool         `json:"ac_payee"`    // nil: true for a new one, unchanged on an edit
 	Memo            *string       `json:"memo"`        // nil: unchanged on an edit; "" clears it
+	MargPartyCode   *string       `json:"marg_party_code"` // a new payment to a Marg party not linked to a manufacturer (from its bill)
 	Invoices        []InvoiceLink `json:"invoices"`    // invoice_key and amount (negative for a note)
 }
 
@@ -339,11 +340,11 @@ func SavePayment(ctx context.Context, db *pgxpool.Pool, id int64, in PaymentInpu
 		err = tx.QueryRow(ctx, `
 			INSERT INTO supplier_payments (method, bank, cheque_no, payment_date, payee, manufacturer_id, amount, status, cheque_profile_id, source, created_by, marg_party_code,
 			                               ac_payee, memo, queue_order)
-			VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, `+margPartySQL+`, COALESCE($12, TRUE), NULLIF(btrim($13), ''),
+			VALUES ($1, $2, $3, $4::date, $5, $6, $7, $8, $9, $10, $11, COALESCE(`+margPartySQL+`, NULLIF(btrim($14), '')), COALESCE($12, TRUE), NULLIF(btrim($13), ''),
 			        CASE WHEN $8 = 'queued' THEN (SELECT COALESCE(MAX(queue_order), 0) + 1 FROM supplier_payments WHERE status = 'queued') END)
 			RETURNING id`,
 			in.Method, in.Bank, in.ChequeNo, in.PaymentDate, strings.TrimSpace(in.Payee), in.ManufacturerID, in.Amount, in.Status,
-			in.ChequeProfileID, in.Source, actor, in.AcPayee, in.Memo).Scan(&id)
+			in.ChequeProfileID, in.Source, actor, in.AcPayee, in.Memo, in.MargPartyCode).Scan(&id)
 		if err != nil {
 			return 0, err
 		}

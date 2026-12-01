@@ -70,6 +70,8 @@ export default function PaymentDrawer({ id, draft, say, onClose, onSaved }) {
     try {
       const body = {
         ...form,
+        // not a cheque: paid, or initiated (no cheque steps)
+        status: !id && form.method !== "cheque" && form.status !== "made" ? "cleared" : form.status,
         amount: Number(form.amount),
         manufacturer_id: form.other_payee ? null : form.manufacturer_id,
         invoices: toLinks(links),
@@ -119,7 +121,7 @@ export default function PaymentDrawer({ id, draft, say, onClose, onSaved }) {
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2.5">
               <h3 className="text-[18px] font-semibold text-gray-900 truncate tabular-nums">{title}</h3>
-              {p && <StatusBadge s={p.status} size="sm" />}
+              {p && <StatusBadge s={p.status} method={p.method} size="sm" />}
             </div>
             {p && <p className="text-[13px] text-gray-500 truncate">{p.manufacturer_name || p.payee}</p>}
           </div>
@@ -133,7 +135,9 @@ export default function PaymentDrawer({ id, draft, say, onClose, onSaved }) {
           <div className="p-10"><Loader /></div>
         ) : (
           <div className="p-6 space-y-6">
-            {id && !editing && <StatusStepper status={p.status} onSet={setStatus} remark={remark} />}
+            {id && !editing && (p.method === "cheque"
+              ? <StatusStepper status={p.status} onSet={setStatus} remark={remark} />
+              : <NonChequeStatus p={p} onSet={setStatus} />)}
 
             {id && !editing ? (
               <Summary p={p} />
@@ -167,6 +171,21 @@ export default function PaymentDrawer({ id, draft, say, onClose, onSaved }) {
             {id && !editing && p.events?.length > 0 && <Timeline p={p} />}
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+// A payment not by cheque: paid, or initiated and waiting to be confirmed.
+function NonChequeStatus({ p, onSet }) {
+  return (
+    <div className="rounded-xl border border-gray-200 p-4 flex flex-wrap items-center gap-3">
+      <StatusBadge s={p.status} method={p.method} />
+      <span className="text-[13px] text-gray-500">{METHODS[p.method] || p.method} · {fmtDateLong(p.payment_date)}</span>
+      <div className="ml-auto flex items-center gap-2">
+        {p.status === "made" && <Btn size="sm" variant="primary" icon={Check} onClick={() => onSet("cleared")}>Confirm paid</Btn>}
+        {p.status === "cleared" && <Btn size="sm" variant="ghost" onClick={() => onSet("made")}>Mark initiated</Btn>}
+        {p.status !== "cancelled" && <Btn size="sm" variant="ghost" icon={Ban} onClick={() => onSet("cancelled")} className="text-red-600 hover:bg-red-50">Cancel</Btn>}
       </div>
     </div>
   );
@@ -302,9 +321,16 @@ function EditForm({ form, setForm, set, links, setLinks, isNew }) {
         </Field>
         {isNew && (
           <Field label="Status">
-            <select value={form.status} onChange={set("status")} className={inputCls}>
-              {STATUS_KEYS.map((k) => <option key={k} value={k}>{STATUS[k].label}</option>)}
-            </select>
+            {form.method === "cheque" ? (
+              <select value={form.status} onChange={set("status")} className={inputCls}>
+                {STATUS_KEYS.map((k) => <option key={k} value={k}>{STATUS[k].label}</option>)}
+              </select>
+            ) : (
+              <select value={form.status === "made" ? "made" : "cleared"} onChange={set("status")} className={inputCls}>
+                <option value="cleared">Paid</option>
+                <option value="made">Initiated, not confirmed yet</option>
+              </select>
+            )}
           </Field>
         )}
       </div>
