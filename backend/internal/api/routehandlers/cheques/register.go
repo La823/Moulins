@@ -336,6 +336,90 @@ func FindInvoicesHandler(db *pgxpool.Pool) http.HandlerFunc {
 	}
 }
 
+// GET /admin/cheques/bills?show=unpaid|paid|&older=1&search= — purchase bills
+// with the cheques that pay them, from the shared start date.
+func BillsHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		from := cheques.Setting(r.Context(), db, duesFromKey, "2026-10-01")
+		bs, err := cheques.Bills(r.Context(), db, from, q.Get("older") == "1", q.Get("show"), q.Get("search"))
+		if err != nil {
+			log.Printf("cheque bills: %v", err)
+			http.Error(w, "could not load bills", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"bills": bs, "from": from})
+	}
+}
+
+// GET /admin/cheques/bills/settings — the one-click cheque counter: {bank, next_no}.
+func BillChequeSettingsHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, cheques.GetBillChequeSettings(r.Context(), db))
+	}
+}
+
+var chequeNoRe = regexp.MustCompile(`^[0-9]{1,12}$`)
+
+// PUT /admin/cheques/bills/settings {bank, next_no} — when the cheque book
+// changes or a leaf is spoilt.
+func SetBillChequeSettingsHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body cheques.BillChequeSettings
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil {
+			http.Error(w, "invalid settings", http.StatusBadRequest)
+			return
+		}
+		body.NextNo, body.Bank = strings.TrimSpace(body.NextNo), strings.TrimSpace(body.Bank)
+		if !chequeNoRe.MatchString(body.NextNo) {
+			http.Error(w, "the next cheque number must be digits only", http.StatusBadRequest)
+			return
+		}
+		if len(body.Bank) > 100 {
+			http.Error(w, "bank name too long", http.StatusBadRequest)
+			return
+		}
+		for k, v := range map[string]string{cheques.BillChequeNextKey: body.NextNo, cheques.BillChequeBankKey: body.Bank} {
+			if err := cheques.SetSetting(r.Context(), db, k, v); err != nil {
+				log.Printf("bill cheque settings: %v", err)
+				http.Error(w, "could not save", http.StatusInternalServerError)
+				return
+			}
+		}
+		writeJSON(w, cheques.GetBillChequeSettings(r.Context(), db))
+	}
+}
+
+// POST /admin/cheques/bills/cheque {invoice_key} — makes the next cheque for
+// that bill: its supplier, what is left on it, today, the counter's number.
+func MakeBillChequeHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			InvoiceKey string `json:"invoice_key"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil || strings.TrimSpace(body.InvoiceKey) == "" {
+			http.Error(w, "which bill?", http.StatusBadRequest)
+			return
+		}
+		res, err := cheques.MakeBillCheque(r.Context(), db, strings.TrimSpace(body.InvoiceKey), actorID(r))
+		switch {
+		case errors.Is(err, cheques.ErrNoNextCheque):
+			http.Error(w, "set the next cheque number first", http.StatusConflict)
+		case errors.Is(err, cheques.ErrBillPaid):
+			http.Error(w, "this bill is already paid", http.StatusConflict)
+		case errors.Is(err, cheques.ErrUnknownInvoice):
+			http.Error(w, "this bill is no longer in Marg — reload", http.StatusNotFound)
+		case errors.Is(err, cheques.ErrChequeUsed):
+			http.Error(w, "cheques "+res.ChequeNo+" and the 200 before it are all in the register already — set the next cheque number to your cheque book's next leaf", http.StatusConflict)
+		case err != nil:
+			log.Printf("bill cheque: %v", err)
+			http.Error(w, "could not make the cheque", http.StatusInternalServerError)
+		default:
+			writeJSON(w, res)
+		}
+	}
+}
+
 // GET /admin/cheques/suppliers — manufacturers with their credit periods.
 func SuppliersHandler(db *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {

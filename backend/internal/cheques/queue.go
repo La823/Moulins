@@ -94,7 +94,7 @@ func MarkPrinted(ctx context.Context, db *pgxpool.Pool, bank string, profileID *
 	}
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `
-		UPDATE supplier_payments p SET cheque_no = t.no, bank = NULLIF($3, ''), cheque_profile_id = $4, source = 'print',
+		UPDATE supplier_payments p SET cheque_no = t.no, bank = COALESCE(NULLIF(btrim(p.bank), ''), NULLIF($3, '')), cheque_profile_id = $4, source = 'print',
 		       status = 'made', status_changed_at = NOW(), updated_at = NOW(), queue_order = NULL
 		FROM unnest($1::bigint[], $2::text[]) AS t(id, no)
 		WHERE p.id = t.id AND p.status = 'queued'

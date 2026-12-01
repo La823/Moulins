@@ -38,18 +38,30 @@ const readBatch = () => {
 const fromQueue = (x) => ({
   id: x.id,
   form: {
-    no: "", date: x.payment_date || today(), payee: x.payee, partyCode: null, manufacturerId: x.manufacturer_id || null,
+    no: x.cheque_no || "", date: x.payment_date || today(), payee: x.payee, partyCode: null, manufacturerId: x.manufacturer_id || null,
     otherPayee: !x.manufacturer_id, amount: Number(x.amount).toFixed(2), acPayee: !!x.ac_payee, memo: x.memo || "",
   },
   links: (x.invoices || []).map((a) => ({ inv: a, amount: Math.abs(a.amount).toFixed(2), own: a.amount })),
 });
 
 // A cheque form as the register takes a queued cheque (POST, or PUT to edit).
-const queueBody = (f, ls) => ({
-  method: "cheque", status: "queued", payment_date: f.date || null, payee: f.payee.trim(),
+// numbered: the cheque already has its number (from the bill list), so the
+// form's number is kept; otherwise it gets one when the queue is printed.
+const queueBody = (f, ls, numbered = false) => ({
+  method: "cheque", status: "queued", cheque_no: numbered && f.no.trim() ? f.no.trim() : null, payment_date: f.date || null, payee: f.payee.trim(),
   amount: toCents(f.amount) / 100, manufacturer_id: f.otherPayee ? null : f.manufacturerId, other_payee: !!f.otherPayee,
   ac_payee: !!f.acPayee, memo: f.memo || "", invoices: toLinks(ls),
 });
+
+// The number each queued cheque prints with: its own (given from the bill
+// list), else the next from the first cheque no., in queue order. null when
+// one needs a number and there is no first no.
+const queueNumbers = (batch, first) => {
+  const start = parseInt(first, 10);
+  const width = String(first || "").trim().length;
+  let k = 0;
+  return batch.map((x) => (x.form.no ? x.form.no : isNaN(start) ? null : String(start + k++).padStart(width, "0")));
+};
 
 // What stops a cheque being printed, or "" when it is fine.
 const chequeProblem = (f, links) => {
@@ -110,6 +122,7 @@ export default function ChequesPage() {
   const [busy, setBusy] = useState(false);
   const [editingId, setEditingId] = useState(null); // the batch cheque in the form
   const [firstNo, setFirstNo] = useState(""); // the batch's first cheque no.
+  const [viewId, setViewId] = useState(null); // the queued cheque shown in the preview
   const profilesRef = useRef(null);
   const timers = useRef({});
   const inputs = useRef({});
@@ -280,7 +293,8 @@ export default function ChequesPage() {
     if (busy) return;
     setBusy(true);
     try {
-      if (editingId) await apiFetch(`/admin/cheques/register/${editingId}`, { method: "PUT", body: JSON.stringify(queueBody(form, links)) });
+      const numbered = !!batch.find((x) => x.id === editingId)?.form.no;
+      if (editingId) await apiFetch(`/admin/cheques/register/${editingId}`, { method: "PUT", body: JSON.stringify(queueBody(form, links, numbered)) });
       else await apiFetch("/admin/cheques/register", { method: "POST", body: JSON.stringify(queueBody(form, links)) });
       say(editingId ? "Queued cheque updated" : `Added to the cheque queue (${batch.length + 1}) and the register`);
       setEditingId(null);
@@ -293,7 +307,7 @@ export default function ChequesPage() {
     }
   };
   const editBatchItem = (x) => {
-    setForm({ ...x.form, no: form.no });
+    setForm({ ...x.form, no: x.form.no || form.no });
     setLinks(x.links || []);
     setEditingId(x.id);
     setTab("write");
@@ -326,20 +340,20 @@ export default function ChequesPage() {
     loadQueue();
   };
 
-  // Prints every cheque in the queue as one job, one per page, numbered on
-  // from the first cheque no.; then each is given its number and marked Made
-  // in the register (it is there already, with its invoices).
+  // Prints every cheque in the queue as one job, one per page — each with
+  // its own number (given from the bill list), the rest numbered on from the
+  // first cheque no. — then each is marked Made in the register (it is there
+  // already, with its bill).
   const printBatch = async () => {
     if (!batch.length) return;
-    const start = parseInt(firstNo || String(p.nextNo ?? ""), 10);
-    if (isNaN(start)) return say("Enter the first cheque no.", true);
+    const nos = queueNumbers(batch, firstNo || String(p.nextNo ?? ""));
+    if (nos.some((n) => !n)) return say("Enter the first cheque no.", true);
     for (const [i, x] of batch.entries()) {
       const problem = chequeProblem(x.form, x.links || []);
       if (problem) return say(`Cheque ${i + 1} (${x.form.payee || "no payee"}): ${problem}`, true);
     }
-    // keep the leading zeros the first number was typed with ("000123")
-    const width = (firstNo || String(p.nextNo ?? "")).trim().length;
-    const items = batch.map((x, i) => ({ ...x, form: { ...x.form, no: String(start + i).padStart(width, "0") } }));
+    const items = batch.map((x, i) => ({ ...x, form: { ...x.form, no: nos[i] } }));
+    const start = parseInt(nos.filter((n, i) => !batch[i].form.no)[0] ?? "", 10);
     setPrintJob({ p, items: items.map((x) => x.form), mode: "print" });
     // a cheque the register could not mark has still been printed, so it is
     // named to fix by hand
@@ -354,9 +368,13 @@ export default function ChequesPage() {
     } catch (e) {
       failed = items.map((x) => ({ ...x, error: e.message || "error" }));
     }
-    const last = start + items.length - 1;
-    if (last + 1 > (p.nextNo || 0)) setActive((q) => ({ ...q, nextNo: last + 1 }));
-    setForm((f) => ({ ...f, no: String(Math.max(last + 1, p.nextNo || 0)) }));
+    // the layout's next no. moves on past the numbers given here
+    const given = batch.filter((x) => !x.form.no).length;
+    if (given && !isNaN(start)) {
+      const last = start + given - 1;
+      if (last + 1 > (p.nextNo || 0)) setActive((q) => ({ ...q, nextNo: last + 1 }));
+      setForm((f) => ({ ...f, no: String(Math.max(last + 1, p.nextNo || 0)) }));
+    }
     setFirstNo("");
     setEditingId(null);
     loadQueue();
@@ -365,7 +383,7 @@ export default function ChequesPage() {
         `Printed ${items.length}, but cheque${failed.length > 1 ? "s" : ""} ${failed.map((x) => x.form.no).join(", ")} could not be marked in the register (${failed[0].error}). Set ${failed.length > 1 ? "their numbers" : "its number"} in the Cheque Register by hand.`,
         true,
       );
-    else say(`Printed ${items.length} cheque${items.length > 1 ? "s" : ""} (${items[0].form.no}–${items[items.length - 1].form.no}) and marked them Made in the register`);
+    else say(`Printed ${items.length} cheque${items.length > 1 ? "s" : ""} (${items.map((x) => x.form.no).join(", ")}) and marked them Made in the register`);
   };
 
   const print = () => {
@@ -379,7 +397,7 @@ export default function ChequesPage() {
       (async () => {
         if (!f.no.trim()) return say("Printed, but still queued: no cheque number", true);
         try {
-          await apiFetch(`/admin/cheques/register/${id}`, { method: "PUT", body: JSON.stringify(queueBody(f, ls)) });
+          await apiFetch(`/admin/cheques/register/${id}`, { method: "PUT", body: JSON.stringify(queueBody(f, ls, true)) });
           const r = await apiFetch("/admin/cheques/queue/printed", {
             method: "POST", body: JSON.stringify({ bank: p.name, cheque_profile_id: p.id, items: [{ id, cheque_no: f.no.trim() }] }),
           });
@@ -403,7 +421,7 @@ export default function ChequesPage() {
 
   const d =
     tab === "layout" && !toCents(form.amount) ? SAMPLE()
-    : tab === "batch" && batch.length ? { ...batch[0].form, no: firstNo || String(p.nextNo ?? "") }
+    : tab === "batch" && batch.length ? queuePreview(batch, viewId, firstNo || String(p.nextNo ?? ""))
     : form;
   const { warn, cents } = fieldValues(p, form);
 
@@ -445,6 +463,7 @@ export default function ChequesPage() {
           ) : tab === "batch" ? (
             <BatchPanel
               profiles={profiles} p={p} batch={batch} firstNo={firstNo} setFirstNo={setFirstNo} onProfile={switchProfile}
+              viewId={queuePreviewId(batch, viewId)} onView={setViewId}
               onEdit={editBatchItem} onMove={moveBatchItem} onPrint={printBatch}
               onRemove={(id) => removeBatchItems([id])}
               onClearAll={() => {
@@ -610,10 +629,18 @@ function WritePanel({ profiles, p, form, setForm, cents, warn, inputs, links, se
 
 const money = (v) => "₹" + (Number(v) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
-function BatchPanel({ profiles, p, batch, firstNo, setFirstNo, onProfile, onEdit, onMove, onRemove, onClearAll, onPrint }) {
-  const start = parseInt(firstNo || String(p.nextNo ?? ""), 10);
-  const width = (firstNo || String(p.nextNo ?? "")).trim().length;
-  const noOf = (i) => (isNaN(start) ? "—" : String(start + i).padStart(width, "0"));
+// The queued cheque shown in the preview: the one clicked, else the first.
+const queuePreviewId = (batch, viewId) => (batch.some((x) => x.id === viewId) ? viewId : batch[0]?.id);
+const queuePreview = (batch, viewId, first) => {
+  const id = queuePreviewId(batch, viewId);
+  const i = batch.findIndex((x) => x.id === id);
+  return { ...batch[i].form, no: queueNumbers(batch, first)[i] || "" };
+};
+
+function BatchPanel({ profiles, p, batch, firstNo, setFirstNo, onProfile, onEdit, onMove, onRemove, onClearAll, onPrint, viewId, onView }) {
+  const nos = queueNumbers(batch, firstNo || String(p.nextNo ?? ""));
+  const noOf = (i) => nos[i] || "—";
+  const unnumbered = batch.filter((x) => !x.form.no).length;
   const total = batch.reduce((s, x) => s + (Number(x.form.amount) || 0), 0);
   return (
     <div className="bg-white rounded-xl border border-gray-200 p-5">
@@ -624,19 +651,26 @@ function BatchPanel({ profiles, p, batch, firstNo, setFirstNo, onProfile, onEdit
           ))}
         </select>
       </Field>
-      <Field label="First cheque no." hint={`the rest follow on; next on this layout is ${p.nextNo ?? "—"}`}>
-        <input value={firstNo} onChange={(e) => setFirstNo(e.target.value)} placeholder={String(p.nextNo ?? "")} inputMode="numeric" className={inputCls} />
-      </Field>
+      {unnumbered > 0 && (
+        <Field label="First cheque no." hint={`for the ${unnumbered} cheque${unnumbered > 1 ? "s" : ""} without a number; next on this layout is ${p.nextNo ?? "—"}`}>
+          <input value={firstNo} onChange={(e) => setFirstNo(e.target.value)} placeholder={String(p.nextNo ?? "")} inputMode="numeric" className={inputCls} />
+        </Field>
+      )}
 
       {batch.length === 0 ? (
         <p className="py-6 text-center text-sm text-gray-400">
-          The cheque queue is empty. Use &ldquo;Add to queue&rdquo; on Write cheque, or click an amount in the Cheque Register&apos;s payment schedule.
+          The print queue is empty. Click &ldquo;+ Cheque&rdquo; on a bill in the Cheque Register&apos;s Purchase bills list.
         </p>
       ) : (
         <>
           <ol className="divide-y divide-gray-100 border border-gray-200 rounded-lg mb-3">
             {batch.map((x, i) => (
-              <li key={x.id} className="px-3 py-2.5 flex items-start gap-2">
+              <li
+                key={x.id}
+                onClick={() => onView(x.id)}
+                title="Show this cheque in the preview"
+                className={`px-3 py-2.5 flex items-start gap-2 cursor-pointer ${x.id === viewId ? "bg-blue-50 ring-1 ring-inset ring-blue-200" : "hover:bg-gray-50"}`}
+              >
                 <span className="w-16 shrink-0 text-xs font-mono text-gray-500 pt-0.5">{noOf(i)}</span>
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-gray-900 truncate">{x.form.payee}</p>
@@ -644,7 +678,7 @@ function BatchPanel({ profiles, p, batch, firstNo, setFirstNo, onProfile, onEdit
                     {x.form.date} · {(x.links || []).length ? `${x.links.length} invoice${x.links.length > 1 ? "s" : ""}` : "no invoices"}
                     {x.form.acPayee ? " · A/C payee" : ""}
                   </p>
-                  <div className="flex gap-3 mt-1 text-xs">
+                  <div className="flex gap-3 mt-1 text-xs" onClick={(e) => e.stopPropagation()}>
                     <button onClick={() => onEdit(x)} className="text-blue-600 hover:underline">Edit</button>
                     <button onClick={() => onRemove(x.id)} className="text-red-600 hover:underline">Remove</button>
                     <button onClick={() => onMove(i, -1)} disabled={i === 0} className="text-gray-500 disabled:text-gray-300">↑</button>
@@ -663,7 +697,7 @@ function BatchPanel({ profiles, p, batch, firstNo, setFirstNo, onProfile, onEdit
             <button onClick={onClearAll} className={btnCls}>Remove all</button>
           </div>
           <p className="text-xs text-gray-400 mt-3">
-            One print job, one cheque per page, numbered {noOf(0)} to {noOf(batch.length - 1)} in this order. Stack {batch.length} cheque leaves in the tray the same way round as for a single cheque. Each cheque is already in the Cheque Register as Queued; printing gives it its number and marks it Made. In the print dialog set Margins: None, Scale: 100% and turn off headers and footers.
+            One print job, one cheque per page, in this order, with the numbers shown. Put those {batch.length} cheque leaves in the tray in the same order, the same way round as for a single cheque. Each cheque is already in the Cheque Register as Queued; printing marks it Made. In the print dialog set Margins: None, Scale: 100% and turn off headers and footers.
           </p>
         </>
       )}

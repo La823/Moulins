@@ -1,0 +1,86 @@
+package cheques
+
+// The simple bill list (Cheque Register › Purchase bills): every Marg
+// purchase bill with the cheques (or other payments) that pay it — one
+// cheque per bill is the usual way of paying.
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// BillPayment is a live payment against a bill: its cheque number and where it is.
+type BillPayment struct {
+	ID       int64   `json:"id"`
+	Method   string  `json:"method"`
+	ChequeNo *string `json:"cheque_no"`
+	Bank     *string `json:"bank"`
+	Date     *string `json:"date"`
+	Status   string  `json:"status"`
+	Amount   float64 `json:"amount"` // how much of this bill it pays
+}
+
+type Bill struct {
+	Invoice
+	Payments []BillPayment `json:"payments"`
+}
+
+// Bills lists purchase bills dated on or after `from` (all with older):
+// show "unpaid" (soonest due first), "paid" or "" for all (newest first).
+func Bills(ctx context.Context, db *pgxpool.Pool, from string, older bool, show, search string) ([]Bill, error) {
+	cond := "true"
+	switch show {
+	case "unpaid":
+		cond = "i.total - " + usedSQL + " > 0.5"
+	case "paid":
+		cond = "i.total - " + usedSQL + " <= 0.5"
+	}
+	rows, err := db.Query(ctx, `
+		SELECT `+invoiceColumns+`, COALESCE(pc.list, '[]'::json)
+		FROM v_purchase_invoices i `+invSupplierSQL+`
+		LEFT JOIN LATERAL (
+			SELECT json_agg(json_build_object('id', p.id, 'method', p.method, 'cheque_no', p.cheque_no, 'bank', p.bank,
+			                'date', to_char(p.payment_date, 'YYYY-MM-DD'), 'status', p.status, 'amount', a.amount) ORDER BY p.id) AS list
+			FROM supplier_payment_invoices a JOIN supplier_payments p ON p.id = a.payment_id
+			WHERE a.invoice_key = i.invoice_key AND p.status <> 'cancelled'
+		) pc ON true
+		WHERE i.kind = 'invoice' AND i.total > 0.5 AND ($2 OR i.bill_date >= $1::date) AND `+cond+`
+		  AND ($3 = '' OR i.supplier_bill_no ILIKE '%' || $3 || '%' OR i.marg_no ILIKE $3 || '%'
+		       OR `+supplierNameSQL+` ILIKE '%' || $3 || '%' OR m.code ILIKE $3
+		       OR EXISTS (SELECT 1 FROM supplier_payment_invoices a2 JOIN supplier_payments p2 ON p2.id = a2.payment_id
+		                  WHERE a2.invoice_key = i.invoice_key AND p2.cheque_no ILIKE $3 || '%'))
+		ORDER BY `+billOrder(show)+`
+		LIMIT 2000`, from, older, strings.TrimSpace(search))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Bill{}
+	for rows.Next() {
+		var b Bill
+		var raw []byte
+		v := &b.Invoice
+		if err := rows.Scan(&v.InvoiceKey, &v.Kind, &v.Source, &v.PartyCode, &v.MargNo, &v.SupplierBillNo, &v.BillDate,
+			&v.Total, &v.Used, &v.ManufacturerID, &v.ManufacturerCode, &v.Supplier, &v.CreditDays, &v.CreditDefault, &v.DueOn, &raw); err != nil {
+			return nil, err
+		}
+		v.Remaining = v.Total - v.Used
+		b.Payments = []BillPayment{}
+		if err := json.Unmarshal(raw, &b.Payments); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+func billOrder(show string) string {
+	if show == "unpaid" {
+		// soonest due first
+		return "CASE WHEN i.kind = 'invoice' THEN i.bill_date + " + creditDaysSQL + " END, i.bill_date, i.invoice_key"
+	}
+	return "i.bill_date DESC, i.invoice_key DESC"
+}

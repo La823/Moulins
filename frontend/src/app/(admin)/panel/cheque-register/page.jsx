@@ -35,7 +35,7 @@ const fmtDate = (s) => (s ? new Date(s + (s.length === 10 ? "T00:00:00" : "")).t
 const fmtWhen = (s) => new Date(s).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export default function ChequeRegisterPage() {
-  const [tab, setTab] = useState("payments");
+  const [tab, setTab] = useState("bills");
   const [toast, setToast] = useState(null);
   const [editing, setEditing] = useState(null); // { id } or { draft }
   const [refresh, setRefresh] = useState(0);
@@ -43,7 +43,7 @@ export default function ChequeRegisterPage() {
   const say = useCallback((msg, err) => {
     setToast({ msg, err });
     clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), 2600);
+    toastTimer.current = setTimeout(() => setToast(null), err ? 8000 : 2600);
   }, []);
   const changed = () => setRefresh((n) => n + 1);
   const close = useCallback(() => setEditing(null), []);
@@ -58,13 +58,14 @@ export default function ChequeRegisterPage() {
         <div className="flex items-center gap-2">
           <button onClick={() => setEditing({ draft: {} })} className={primaryCls}>+ Record payment</button>
           <div className="inline-flex border border-gray-200 rounded-lg overflow-hidden bg-white">
-            {[["payments", "Cheques & payments"], ["dues", "To be paid"], ["suppliers", "Manufacturers"]].map(([k, l]) => (
+            {[["bills", "Purchase bills"], ["payments", "Cheques & payments"], ["dues", "To be paid"], ["suppliers", "Manufacturers"]].map(([k, l]) => (
               <button key={k} onClick={() => setTab(k)} className={`px-4 py-2 text-sm ${tab === k ? "bg-gray-900 text-white font-medium" : "text-gray-600 hover:bg-gray-50"}`}>{l}</button>
             ))}
           </div>
         </div>
       </div>
 
+      {tab === "bills" && <BillsTab refresh={refresh} say={say} changed={changed} onOpen={(id) => setEditing({ id })} />}
       {tab === "payments" && <PaymentsTab refresh={refresh} onOpen={(id) => setEditing({ id })} say={say} changed={changed} />}
       {tab === "dues" && <DuesTab refresh={refresh} say={say} changed={changed} onRecord={(draft) => setEditing({ draft })} />}
       {tab === "suppliers" && <SuppliersTab say={say} />}
@@ -87,6 +88,370 @@ export default function ChequeRegisterPage() {
         <div className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-[60] px-4 py-2 rounded-lg text-sm text-white ${toast.err ? "bg-red-600" : "bg-gray-900"}`}>{toast.msg}</div>
       )}
     </>
+  );
+}
+
+// ---- purchase bills: one cheque per bill -------------------------------------------
+
+const cellIn = "px-2 py-1 border border-gray-300 rounded text-sm text-gray-900 bg-white";
+const NO_FILTERS = { supplier: "", from: "", to: "", due: "", min: "", max: "", status: "", bank: "" };
+
+const addDaysTo = (ymd, n) => {
+  const d = new Date(ymd + "T00:00:00");
+  d.setDate(d.getDate() + n);
+  return d.toLocaleDateString("en-CA");
+};
+
+// The bill list's filters, applied in the page (the list is loaded whole).
+function filterBills(list, f, now) {
+  const min = f.min.trim() === "" ? null : Number(f.min);
+  const max = f.max.trim() === "" ? null : Number(f.max);
+  return list.filter((b) => {
+    if (f.supplier && b.supplier !== f.supplier) return false;
+    if (f.from && b.bill_date < f.from) return false;
+    if (f.to && b.bill_date > f.to) return false;
+    if (min !== null && !isNaN(min) && b.total < min) return false;
+    if (max !== null && !isNaN(max) && b.total > max) return false;
+    if (f.due) {
+      const open = b.remaining > 0.5;
+      if (!open || !b.due_on) return false;
+      if (f.due === "overdue" && !(b.due_on < now)) return false;
+      if (["7", "15", "30"].includes(f.due) && !(b.due_on >= now && b.due_on < addDaysTo(now, Number(f.due)))) return false;
+      if (f.due === "later" && !(b.due_on >= addDaysTo(now, 30))) return false;
+    }
+    if (f.status === "none" && b.payments.length) return false;
+    if (f.status === "part" && !(b.payments.length && b.remaining > 0.5)) return false;
+    if (f.status && !["none", "part"].includes(f.status) && !b.payments.some((x) => x.status === f.status)) return false;
+    if (f.bank && !b.payments.some((x) => x.bank === f.bank)) return false;
+    return true;
+  });
+}
+
+// Sorts by a column; ties keep the list's own order. Empty values go last.
+function sortBills(list, { key, dir }) {
+  if (!key) return list;
+  const val = (b) => {
+    switch (key) {
+      case "date": return b.bill_date;
+      case "supplier": return b.supplier.toLowerCase();
+      case "billno": return (b.supplier_bill_no || b.marg_no || "").toLowerCase();
+      case "amount": return b.total;
+      case "due": return b.remaining > 0.5 ? b.due_on : null;
+      case "cheque": return b.payments[0]?.cheque_no || null;
+      default: return null;
+    }
+  };
+  return list
+    .map((b, i) => ({ b, i, v: val(b) }))
+    .sort((x, y) => {
+      if (x.v == null || x.v === "") return y.v == null || y.v === "" ? x.i - y.i : 1;
+      if (y.v == null || y.v === "") return -1;
+      const c = typeof x.v === "number" ? x.v - y.v : String(x.v).localeCompare(String(y.v), undefined, { numeric: true });
+      return c ? c * dir : x.i - y.i;
+    })
+    .map((x) => x.b);
+}
+
+function FilterBox({ label, children }) {
+  return (
+    <div>
+      <div className="text-xs text-gray-400 mb-1">{label}</div>
+      <div className="flex items-center gap-1.5">{children}</div>
+    </div>
+  );
+}
+
+// Every Marg purchase bill, one per row, with the cheque that pays it. A bill
+// without one gets "+ Cheque": one click makes the cheque — to the bill's
+// supplier, for what is left on it, dated today — with the next number from
+// the counter at the top (bank + next cheque no., goes up by one each time,
+// changeable when the cheque book changes or a leaf is spoilt).
+function BillsTab({ refresh, say, changed, onOpen }) {
+  const router = useRouter();
+  const [data, setData] = useState(null);
+  const [show, setShow] = useState("unpaid");
+  const [older, setOlder] = useState(false);
+  const [search, setSearch] = useState("");
+  const [q, setQ] = useState("");
+  const [counter, setCounter] = useState(null); // { bank, next_no }
+  const [counterEdit, setCounterEdit] = useState(null); // { bank, next_no } while changing it
+  const [making, setMaking] = useState(""); // invoice_key of the cheque being made
+  const [queued, setQueued] = useState(null); // { n, total } waiting in the print queue
+  const [sort, setSort] = useState({ key: "", dir: 1 }); // "" = the list's own order
+  const [f, setF] = useState(NO_FILTERS);
+  const setFilter = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
+
+  useEffect(() => {
+    const t = setTimeout(() => setQ(search), 300);
+    return () => clearTimeout(t);
+  }, [search]);
+  useEffect(() => {
+    let off = false;
+    (async () => {
+      const qs = new URLSearchParams({ show });
+      if (older) qs.set("older", "1");
+      if (q.trim()) qs.set("search", q.trim());
+      try {
+        const d = await apiFetch(`/admin/cheques/bills?${qs}`);
+        if (!off) setData(d);
+      } catch (e) {
+        if (!off) say(e.message || "Could not load bills", true);
+      }
+    })();
+    return () => {
+      off = true;
+    };
+  }, [show, older, q, say, refresh]);
+  useEffect(() => {
+    apiFetch("/admin/cheques/bills/settings")
+      .then(setCounter)
+      .catch((e) => say(e.message || "Could not load the cheque counter", true));
+    apiFetch("/admin/cheques/queue")
+      .then((r) => setQueued({ n: (r.queue || []).length, total: (r.queue || []).reduce((t, x) => t + x.amount, 0) }))
+      .catch(() => {});
+  }, [say, refresh]);
+
+  const all = data?.bills || [];
+  const now = today();
+  const suppliers = [...new Set(all.map((b) => b.supplier))].sort((a, b) => a.localeCompare(b));
+  const bankNames = [...new Set(all.flatMap((b) => b.payments.map((x) => x.bank)).filter(Boolean))].sort();
+  const bills = sortBills(filterBills(all, f, now), sort);
+  const unpaidTotal = bills.reduce((t, b) => t + Math.max(0, b.remaining), 0);
+  const billTotal = bills.reduce((t, b) => t + b.total, 0);
+  const filtered = Object.keys(NO_FILTERS).some((k) => f[k] !== NO_FILTERS[k]);
+  const head = (key, label, right) => (
+    <th className={`font-medium px-4 py-2 ${right ? "text-right" : "text-left"}`}>
+      <button
+        onClick={() => setSort((x) => (x.key === key ? (x.dir === 1 ? { key, dir: -1 } : { key: "", dir: 1 }) : { key, dir: 1 }))}
+        className={`inline-flex items-center gap-1 hover:text-gray-900 ${sort.key === key ? "text-gray-900" : ""}`}
+        title="Sort"
+      >
+        {label}
+        <span className="text-[10px]">{sort.key === key ? (sort.dir === 1 ? "▲" : "▼") : "↕"}</span>
+      </button>
+    </th>
+  );
+
+  const makeCheque = async (b) => {
+    if (making) return;
+    if (!counter?.next_no) {
+      setCounterEdit({ bank: counter?.bank || "", next_no: "" });
+      return say("Set the next cheque number first", true);
+    }
+    setMaking(b.invoice_key);
+    try {
+      const r = await apiFetch("/admin/cheques/bills/cheque", { method: "POST", body: JSON.stringify({ invoice_key: b.invoice_key }) });
+      setCounter((c) => ({ ...c, next_no: r.next_no }));
+      const skip = r.skipped?.length ? ` — skipped ${r.skipped.length > 3 ? `${r.skipped.length} numbers` : r.skipped.join(", ")}, already used` : "";
+      say(`Cheque ${r.cheque_no}${r.bank ? ` (${r.bank})` : ""} ${r.numbered ? "given to the queued cheque" : "queued for printing"} for ${r.payee} · ${inr(r.amount)}${skip}`);
+      changed();
+    } catch (e) {
+      say(e.message || "Could not make the cheque", true);
+      // a counter problem: open the counter, filled with the next free number
+      if (/cheque number/i.test(e.message || "")) {
+        try {
+          const c = await apiFetch("/admin/cheques/bills/settings");
+          setCounter(c);
+          setCounterEdit({ bank: c.bank || "", next_no: c.next_free || "" });
+        } catch {}
+      }
+    } finally {
+      setMaking("");
+    }
+  };
+  const saveCounter = async (v = counterEdit) => {
+    try {
+      const r = await apiFetch("/admin/cheques/bills/settings", { method: "PUT", body: JSON.stringify({ bank: v.bank, next_no: v.next_no }) });
+      setCounter(r);
+      setCounterEdit(null);
+      say(`Next cheque: ${r.bank ? r.bank + " " : ""}${r.next_no}`);
+    } catch (e) {
+      say(e.message || "Could not save", true);
+    }
+  };
+
+  return (
+    <div className="bg-white rounded-xl border border-gray-200">
+      <div className="p-4 border-b border-gray-100 flex flex-wrap items-center gap-3">
+        <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search supplier, bill no., cheque no." className={`${inputCls} max-w-sm`} />
+        <div className="inline-flex border border-gray-200 rounded-lg overflow-hidden">
+          {[["unpaid", "No cheque yet"], ["paid", "Paid"], ["", "All"]].map(([k, l]) => (
+            <button key={k} onClick={() => setShow(k)} className={`px-3 py-1.5 text-sm ${show === k ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-50"}`}>{l}</button>
+          ))}
+        </div>
+        <label className="text-sm text-gray-600 flex items-center gap-1.5 cursor-pointer select-none">
+          <input type="checkbox" checked={older} onChange={(e) => setOlder(e.target.checked)} /> bills before {fmtDate(data?.from)}
+        </label>
+        <div className="flex items-center gap-2 text-sm text-gray-600 bg-gray-50 border border-gray-200 rounded-lg px-3 py-1.5">
+          {counterEdit ? (
+            <>
+              <input value={counterEdit.bank} onChange={(e) => setCounterEdit({ ...counterEdit, bank: e.target.value })} placeholder="Bank" className={`${cellIn} w-28`} />
+              <input
+                autoFocus value={counterEdit.next_no} onChange={(e) => setCounterEdit({ ...counterEdit, next_no: e.target.value })}
+                onKeyDown={(e) => e.key === "Enter" && saveCounter()} placeholder="Next cheque no." inputMode="numeric" className={`${cellIn} w-28`}
+              />
+              <button onClick={() => saveCounter()} className="px-2.5 py-1 bg-gray-900 text-white rounded text-xs font-medium">Save</button>
+              <button onClick={() => setCounterEdit(null)} className="text-xs text-gray-400">Cancel</button>
+            </>
+          ) : (
+            <>
+              Next cheque:
+              <b className="text-gray-900">{counter ? `${counter.bank ? counter.bank + " " : ""}${counter.next_no || "not set"}` : "…"}</b>
+              <button onClick={() => setCounterEdit({ bank: counter?.bank || "", next_no: counter?.next_no || "" })} className="text-xs text-blue-600 hover:underline">Change</button>
+              {counter?.used_by && (
+                <span className="flex items-center gap-2 text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1">
+                  <span>
+                    {counter.next_no} is already used —{" "}
+                    <button onClick={() => onOpen(counter.used_by.id)} className="underline">
+                      {counter.used_by.payee}{counter.used_by.date ? `, ${fmtDate(counter.used_by.date)}` : ""}
+                    </button>
+                  </span>
+                  {counter.next_free ? (
+                    <button onClick={() => saveCounter({ bank: counter.bank, next_no: counter.next_free })} className="px-2 py-0.5 bg-amber-600 text-white rounded font-medium">
+                      Use {counter.next_free}
+                    </button>
+                  ) : (
+                    <span>set the next leaf of your cheque book</span>
+                  )}
+                </span>
+              )}
+            </>
+          )}
+        </div>
+        <button
+          onClick={() => {
+            try {
+              sessionStorage.setItem(OPEN_BATCH_KEY, "1");
+            } catch {}
+            router.push("/panel/cheques");
+          }}
+          className="px-3 py-1.5 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 whitespace-nowrap"
+        >
+          Print queue{queued?.n ? ` (${queued.n} · ${inr(queued.total)})` : ""} →
+        </button>
+        {data && (
+          <div className="ml-auto text-sm text-gray-600">
+            {bills.length}{filtered ? ` of ${all.length}` : ""} bills · {inr(billTotal)}
+            {unpaidTotal > 0.5 && <> · to pay <b className="text-gray-900">{inr(unpaidTotal)}</b></>}
+          </div>
+        )}
+      </div>
+
+      <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-end gap-3 text-sm">
+        <FilterBox label="Supplier">
+          <select value={f.supplier} onChange={setFilter("supplier")} className={`${cellIn} max-w-56`}>
+            <option value="">All suppliers</option>
+            {suppliers.map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </FilterBox>
+        <FilterBox label="Bill date">
+          <input type="date" value={f.from} onChange={setFilter("from")} className={cellIn} />
+          <span className="text-gray-400">to</span>
+          <input type="date" value={f.to} onChange={setFilter("to")} className={cellIn} />
+        </FilterBox>
+        <FilterBox label="Due">
+          <select value={f.due} onChange={setFilter("due")} className={cellIn}>
+            <option value="">Any time</option>
+            <option value="overdue">Overdue</option>
+            <option value="7">Due in the next 7 days</option>
+            <option value="15">Due in the next 15 days</option>
+            <option value="30">Due in the next 30 days</option>
+            <option value="later">Due after 30 days</option>
+          </select>
+        </FilterBox>
+        <FilterBox label="Amount ₹">
+          <input value={f.min} onChange={setFilter("min")} placeholder="min" inputMode="decimal" className={`${cellIn} w-24`} />
+          <span className="text-gray-400">to</span>
+          <input value={f.max} onChange={setFilter("max")} placeholder="max" inputMode="decimal" className={`${cellIn} w-24`} />
+        </FilterBox>
+        <FilterBox label="Cheque">
+          <select value={f.status} onChange={setFilter("status")} className={cellIn}>
+            <option value="">Any</option>
+            <option value="none">No cheque</option>
+            <option value="part">Part paid</option>
+            {STATUS_KEYS.filter((k) => k !== "cancelled").map((k) => <option key={k} value={k}>{STATUS[k].label}</option>)}
+          </select>
+        </FilterBox>
+        {bankNames.length > 0 && (
+          <FilterBox label="Bank">
+            <select value={f.bank} onChange={setFilter("bank")} className={cellIn}>
+              <option value="">Any bank</option>
+              {bankNames.map((n) => <option key={n} value={n}>{n}</option>)}
+            </select>
+          </FilterBox>
+        )}
+        {(filtered || sort.key) && (
+          <button onClick={() => { setF(NO_FILTERS); setSort({ key: "", dir: 1 }); }} className="text-sm text-blue-600 hover:underline pb-1.5">
+            Clear filters &amp; sort
+          </button>
+        )}
+      </div>
+
+      {!data ? (
+        <div className="p-8"><Loader /></div>
+      ) : bills.length === 0 ? (
+        <p className="p-8 text-center text-sm text-gray-400">No bills{q || filtered ? " match" : ""}.</p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50 text-xs text-gray-500">
+              <tr>
+                {head("date", "Bill date")}
+                {head("supplier", "Supplier")}
+                {head("billno", "Bill no.")}
+                {head("amount", "Amount", true)}
+                {head("due", "Due")}
+                {head("cheque", "Cheque")}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {bills.map((b) => {
+                const open = b.remaining > 0.5;
+                const late = open && b.due_on && b.due_on < now;
+                return (
+                  <tr key={b.invoice_key} className="align-top">
+                    <td className="px-4 py-2.5 whitespace-nowrap text-gray-700">{fmtDate(b.bill_date)}</td>
+                    <td className="px-4 py-2.5 text-gray-900">{b.supplier}</td>
+                    <td className="px-4 py-2.5 whitespace-nowrap">
+                      <div className="text-gray-900">{b.supplier_bill_no || "—"}</div>
+                      <div className="text-xs text-gray-400">{b.marg_no}</div>
+                    </td>
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap text-gray-900">
+                      {inr(b.total)}
+                      {b.used > 0.5 && open && <div className="text-xs text-amber-700">{inr(b.remaining)} left</div>}
+                    </td>
+                    <td className={`px-4 py-2.5 whitespace-nowrap ${late ? "text-red-600 font-medium" : "text-gray-700"}`}>
+                      {open ? (b.due_on ? fmtDate(b.due_on) : "—") : <span className="text-gray-300">—</span>}
+                      {late && <span className="block text-xs">overdue</span>}
+                    </td>
+                    <td className="px-4 py-2.5">
+                      {b.payments.map((x) => (
+                        <button key={x.id} onClick={() => onOpen(x.id)} className="flex items-center gap-2 mb-1 text-left hover:underline">
+                          <span className="font-medium text-gray-900">
+                            {x.method === "cheque" ? (x.cheque_no ? `Cheque ${x.cheque_no}` : "Cheque (not printed)") : METHODS[x.method] || x.method}
+                          </span>
+                          {x.bank && <span className="text-xs text-gray-400">{x.bank}</span>}
+                          <span className={`text-xs px-1.5 py-0.5 rounded ${STATUS[x.status]?.cls || "bg-gray-100 text-gray-600"}`}>{STATUS[x.status]?.label || x.status}</span>
+                        </button>
+                      ))}
+                      {(open || b.payments.some((x) => x.status === "queued" && !x.cheque_no)) && (
+                        <button
+                          onClick={() => makeCheque(b)} disabled={!!making}
+                          title={counter?.next_no ? `Make cheque ${counter.next_no}${counter.bank ? ` (${counter.bank})` : ""} for ${inr(b.remaining)}` : "Set the next cheque number first"}
+                          className="px-2.5 py-1 border border-gray-300 rounded text-xs text-gray-800 hover:bg-gray-50 disabled:opacity-50"
+                        >
+                          {making === b.invoice_key ? "Making…" : open ? "+ Cheque" : "Give it a number"}
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 
