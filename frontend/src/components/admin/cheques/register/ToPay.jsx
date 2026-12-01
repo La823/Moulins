@@ -22,6 +22,7 @@ import {
   cardCls, inputCls, smallInputCls, thCls,
 } from "@/components/admin/cheques/ui";
 import { addDays, fmtDate, fmtDateLong, inr, today } from "@/lib/chequeFormat";
+import { SumBadge } from "./Accounts";
 
 export const NO_FILTERS = { supplier: "", from: "", to: "", due: "", min: "", max: "", pay: "", bank: "" };
 // the payment-status pills over the bill list, in order
@@ -159,6 +160,21 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
   const [show, setShow] = useState(intent.show ?? "unpaid");
   const [making, setMaking] = useState(""); // invoice_key of the cheque being made
   const [sort, setSort] = useState({ key: intent.sort || "", dir: 1 });
+  // By month: each month's bills clubbed under their supplier, with the
+  // supplier's payment statuses and whether its year adds up in Marg
+  const [club, setClub] = useState(true);
+  const [folded, setFolded] = useState({}); // "YYYY-MM|supplier key" → folded
+  const [checks, setChecks] = useState(null); // supplier key → its account (Marg check)
+  useEffect(() => {
+    if (!byMonth || !club || checks) return;
+    let off = false;
+    apiFetch("/admin/cheques/accounts")
+      .then((d) => !off && setChecks(Object.fromEntries((d.accounts || []).map((a) => [a.key, a]))))
+      .catch(() => !off && setChecks({}));
+    return () => {
+      off = true;
+    };
+  }, [byMonth, club, checks]);
   const [f, setF] = useState({ ...NO_FILTERS, ...intent.f });
   const put = (k, v) => setF((x) => ({ ...x, [k]: v }));
 
@@ -200,13 +216,27 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
     put("pay", f.pay === k ? "" : k);
   };
   const monthTotals = {};
+  const groupTotals = {}; // "YYYY-MM|key" → { n, total, left, states }
+  const clubbed = byMonth && club;
   if (byMonth)
     for (const b of bills) {
-      const t = (monthTotals[b.bill_date.slice(0, 7)] ||= { n: 0, total: 0, left: 0 });
+      const ym = b.bill_date.slice(0, 7);
+      const t = (monthTotals[ym] ||= { n: 0, total: 0, left: 0, suppliers: new Set() });
       t.n++;
       t.total += b.total;
       t.left += Math.max(0, b.remaining);
+      t.suppliers.add(billSupplierKey(b));
+      const g = (groupTotals[ym + "|" + billSupplierKey(b)] ||= { n: 0, total: 0, left: 0, states: {} });
+      g.n++;
+      g.total += b.total;
+      g.left += Math.max(0, b.remaining);
+      const st = billPayState(b.payments, b.remaining);
+      g.states[st] = (g.states[st] || 0) + 1;
     }
+  // clubbed: within a month, supplier by supplier (A–Z), newest bill first
+  const rows = clubbed
+    ? [...bills].sort((a, b) => b.bill_date.slice(0, 7).localeCompare(a.bill_date.slice(0, 7)) || a.supplier.localeCompare(b.supplier) || b.bill_date.localeCompare(a.bill_date))
+    : bills;
   const unpaidTotal = bills.reduce((t, b) => t + Math.max(0, b.remaining), 0);
   const billTotal = bills.reduce((t, b) => t + b.total, 0);
 
@@ -264,6 +294,10 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
     <>
       <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-center gap-2.5">
         <Segmented size="sm" value={show} onChange={setShow} options={[["unpaid", "To pay"], ["paid", "Paid"], ["", "All"]]} />
+        {byMonth && (
+          <Segmented size="sm" value={club ? "club" : "plain"} onChange={(v) => setClub(v === "club")}
+            options={[["club", "By supplier", null, Factory], ["plain", "Bills only", null, Receipt]]} />
+        )}
         <DateRangeButton label="Bill date" from={f.from} to={f.to} onChange={(a, b) => setF((x) => ({ ...x, from: a, to: b }))} />
         <Popover
           width="w-80"
@@ -361,10 +395,14 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {bills.map((b, i) => {
+              {rows.map((b, i) => {
                 const open = b.remaining > 0.5;
                 const ym = b.bill_date.slice(0, 7);
-                const mt = byMonth && ym !== bills[i - 1]?.bill_date.slice(0, 7) ? monthTotals[ym] : null;
+                const mt = byMonth && ym !== rows[i - 1]?.bill_date.slice(0, 7) ? monthTotals[ym] : null;
+                const sk = billSupplierKey(b);
+                const gk = ym + "|" + sk;
+                const newGroup = clubbed && (mt || sk !== billSupplierKey(rows[i - 1]));
+                const isFolded = clubbed && folded[gk];
                 return (
                   <Fragment key={b.invoice_key}>
                   {mt && (
@@ -374,15 +412,24 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                           <span className="text-[14px] font-semibold text-navy-900">
                             {new Date(ym + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" })}
                           </span>
-                          <span className="text-[13px] text-gray-600 tabular-nums">{mt.n} bill{mt.n === 1 ? "" : "s"} · <Money v={mt.total} /></span>
+                          <span className="text-[13px] text-gray-600 tabular-nums">
+                            {mt.n} bill{mt.n === 1 ? "" : "s"}{clubbed ? ` · ${mt.suppliers.size} supplier${mt.suppliers.size === 1 ? "" : "s"}` : ""} · <Money v={mt.total} />
+                          </span>
                           {mt.left > 0.5 && <span className="text-[13px] text-amber-700 font-medium tabular-nums">to pay <Money v={mt.left} /></span>}
                         </div>
                       </td>
                     </tr>
                   )}
+                  {newGroup && (
+                    <SupplierGroupRow
+                      name={b.supplier} g={groupTotals[gk]} check={checks ? checks[sk] || null : undefined}
+                      folded={isFolded} onToggle={() => setFolded((x) => ({ ...x, [gk]: !x[gk] }))}
+                    />
+                  )}
+                  {!isFolded && (
                   <tr className={PAY_STATES[billPayState(b.payments, b.remaining)].row}>
                     <td className="px-4 py-3 whitespace-nowrap text-gray-600 tabular-nums" title={fmtDateLong(b.bill_date)}>{fmtDate(b.bill_date)}</td>
-                    <td className="px-4 py-3 text-gray-900 font-medium">{b.supplier}</td>
+                    <td className={`px-4 py-3 ${clubbed ? "pl-8 text-gray-500 text-[13px]" : "text-gray-900 font-medium"}`}>{b.supplier}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-gray-700 tabular-nums" title={b.marg_no ? `Marg ${b.marg_no}` : ""}>{b.supplier_bill_no || b.marg_no || "—"}</td>
                     <td className="px-4 py-3 text-right">
                       <Money v={b.total} className="text-gray-900" />
@@ -416,6 +463,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                       </div>
                     </td>
                   </tr>
+                  )}
                   </Fragment>
                 );
               })}
@@ -978,5 +1026,39 @@ function LedgerStrip({ k, onOpenAccount }) {
         <Btn size="sm" onClick={() => onOpenAccount(k)}>Details <ChevronRight className="size-4" /></Btn>
       </span>
     </div>
+  );
+}
+
+// a bill's supplier key, as the accounts endpoint gives it
+const billSupplierKey = (b) => (b ? (b.manufacturer_id ? "m:" + b.manufacturer_id : "p:" + (b.party_code || "")) : "");
+
+// In By month, the row heading a supplier's bills that month: count, total,
+// what is left to pay, how many bills stand where (unpaid, queued, given,
+// paid), and whether the supplier's year adds up in Marg. Folds its bills.
+function SupplierGroupRow({ name, g, check, folded, onToggle }) {
+  return (
+    <tr onClick={onToggle} className="bg-gray-50/90 hover:bg-gray-100/80 cursor-pointer border-t border-gray-200">
+      <td colSpan={7} className="px-4 py-2">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+          {folded ? <ChevronRight className="size-4 text-gray-400" /> : <ChevronDown className="size-4 text-gray-400" />}
+          <span className="text-[14px] font-semibold text-gray-900">{name}</span>
+          <span className="text-[13px] text-gray-500 tabular-nums">{g.n} bill{g.n === 1 ? "" : "s"} · <Money v={g.total} /></span>
+          {g.left > 0.5 && <span className="text-[13px] text-amber-700 font-medium tabular-nums">to pay <Money v={g.left} /></span>}
+          <span className="flex flex-wrap items-center gap-1">
+            {PAY_FILTERS.filter((k) => g.states[k]).map((k) => {
+              const S = PAY_STATES[k];
+              return (
+                <span key={k} title={S.label} className={`inline-flex items-center gap-1 h-6 px-2 rounded-full ring-1 ring-inset text-[12px] font-medium tabular-nums ${S.cls}`}>
+                  <S.icon className="size-3" /> {g.states[k]}
+                </span>
+              );
+            })}
+          </span>
+          <span className="ml-auto inline-flex items-center gap-1.5 text-[12px] text-gray-500">
+            Marg {check === undefined ? <span className="h-5 w-20 rounded-full bg-gray-200 animate-pulse" /> : check ? <SumBadge a={check} /> : <span className="text-gray-400">—</span>}
+          </span>
+        </div>
+      </td>
+    </tr>
   );
 }
