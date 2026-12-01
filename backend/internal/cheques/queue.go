@@ -1,9 +1,10 @@
 package cheques
 
 // The cheque queue (migration 198): payments with status 'queued' — cheques
-// made from the register's payment schedule or added from the cheque writer,
-// in the register already, with the invoices they pay, waiting to be printed.
-// Printing gives each its cheque number and marks it 'made'.
+// made from the register's payment schedule, the bill list or the cheque
+// writer, in the register already, with the invoices they pay and their
+// cheque number (from the cheque book counter, counter.go), waiting to be
+// printed. Printing marks each 'made'.
 
 import (
 	"context"
@@ -122,8 +123,59 @@ func MarkPrinted(ctx context.Context, db *pgxpool.Pool, bank string, profileID *
 			FROM supplier_payments p WHERE p.id = ANY($1)`, done, actor); err != nil {
 			return nil, err
 		}
+		if err := passCounter(ctx, tx, nos...); err != nil {
+			return nil, err
+		}
 	}
 	return done, tx.Commit(ctx)
+}
+
+// NumberQueue gives every queued cheque still without a number (queued
+// before cheques were numbered as they are queued) the next numbers from
+// the cheque book counter, in print order.
+func NumberQueue(ctx context.Context, db *pgxpool.Pool, actor *uuid.UUID) ([]PrintedCheque, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM supplier_payments
+		WHERE status = 'queued' AND method = 'cheque' AND COALESCE(btrim(cheque_no), '') = ''
+		ORDER BY queue_order NULLS LAST, id FOR UPDATE`)
+	if err != nil {
+		return nil, err
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := []PrintedCheque{}
+	for _, id := range ids {
+		no, bank, _, err := takeChequeNo(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE supplier_payments SET cheque_no = $2, bank = COALESCE(NULLIF(btrim(bank), ''), NULLIF($3, '')), updated_at = NOW()
+			WHERE id = $1`, id, no, bank); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO supplier_payment_events (payment_id, kind, note, actor_id) VALUES ($1, 'edited', 'Numbered ' || $2 || ' in the print queue', $3)`, id, no, actor); err != nil {
+			return nil, err
+		}
+		out = append(out, PrintedCheque{ID: id, ChequeNo: no})
+	}
+	return out, tx.Commit(ctx)
 }
 
 // ReorderQueue sets the print order: ids first to last.

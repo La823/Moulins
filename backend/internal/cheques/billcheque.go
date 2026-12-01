@@ -130,22 +130,6 @@ func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, ac
 	}
 	defer tx.Rollback(ctx)
 
-	var no string
-	err = tx.QueryRow(ctx, `SELECT value FROM supplier_payment_settings WHERE key = $1 FOR UPDATE`, BillChequeNextKey).Scan(&no)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && strings.TrimSpace(no) == "") {
-		return res, ErrNoNextCheque
-	}
-	if err != nil {
-		return res, err
-	}
-	no = strings.TrimSpace(no)
-	if _, err := NextChequeNo(no); err != nil {
-		return res, ErrNoNextCheque
-	}
-	var bank string
-	_ = tx.QueryRow(ctx, `SELECT value FROM supplier_payment_settings WHERE key = $1`, BillChequeBankKey).Scan(&bank)
-	bank = strings.TrimSpace(bank)
-
 	// the bill: who it is from and what is left to pay
 	var (
 		kind      string
@@ -181,24 +165,12 @@ func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, ac
 		return res, ErrBillPaid
 	}
 
-	// the same leaf can't be used twice on a live payment: pass over used ones
-	var skipped []string
-	for {
-		var clash bool
-		if err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM supplier_payments
-			               WHERE method = 'cheque' AND status <> 'cancelled' AND btrim(cheque_no) = $1
-			                 AND COALESCE(bank, '') = $2)`, no, bank).Scan(&clash); err != nil {
-			return res, err
-		}
-		if !clash {
-			break
-		}
-		if len(skipped) >= maxSkip {
-			return BillChequeResult{ChequeNo: no, Bank: bank}, ErrChequeUsed
-		}
-		skipped = append(skipped, no)
-		no, _ = NextChequeNo(no)
+	no, bank, skipped, err := takeChequeNo(ctx, tx)
+	if errors.Is(err, ErrChequeUsed) {
+		return BillChequeResult{ChequeNo: no, Bank: bank}, err
+	}
+	if err != nil {
+		return res, err
 	}
 	next, _ := NextChequeNo(no)
 
@@ -210,9 +182,6 @@ func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, ac
 			return res, err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO supplier_payment_events (payment_id, kind, note, actor_id) VALUES ($1, 'edited', 'Numbered ' || $2 || ' from the bill list', $3)`, queuedID, no, actor); err != nil {
-			return res, err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE supplier_payment_settings SET value = $2, updated_at = NOW() WHERE key = $1`, BillChequeNextKey, next); err != nil {
 			return res, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -234,9 +203,6 @@ func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, ac
 		return res, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO supplier_payment_events (payment_id, kind, status, note, actor_id) VALUES ($1, 'created', 'queued', 'Queued for printing from the bill list', $2)`, id, actor); err != nil {
-		return res, err
-	}
-	if _, err := tx.Exec(ctx, `UPDATE supplier_payment_settings SET value = $2, updated_at = NOW() WHERE key = $1`, BillChequeNextKey, next); err != nil {
 		return res, err
 	}
 	if err := tx.Commit(ctx); err != nil {

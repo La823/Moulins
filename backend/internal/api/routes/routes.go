@@ -364,6 +364,7 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	admin.HandleFunc("/cheques/register/{id:[0-9]+}/remarks", chequeHandlers.AddRemarkHandler(db)).Methods("POST")
 	admin.HandleFunc("/cheques/queue", chequeHandlers.QueueHandler(db)).Methods("GET")
 	admin.HandleFunc("/cheques/queue/printed", chequeHandlers.PrintedHandler(db)).Methods("POST")
+	admin.HandleFunc("/cheques/queue/number", chequeHandlers.NumberQueueHandler(db)).Methods("POST")
 	admin.HandleFunc("/cheques/queue/order", chequeHandlers.ReorderQueueHandler(db)).Methods("PUT")
 	admin.HandleFunc("/cheques/queue/{id:[0-9]+}", chequeHandlers.RemoveFromQueueHandler(db)).Methods("DELETE")
 	admin.HandleFunc("/cheques/bills", chequeHandlers.BillsHandler(db)).Methods("GET")

@@ -2,12 +2,24 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { useRouter } from "next/navigation";
+import { DndContext, KeyboardSensor, PointerSensor, closestCenter, useSensor, useSensors } from "@dnd-kit/core";
+import { SortableContext, arrayMove, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
+  Copy, Crosshair, Eye, FileText, GripVertical, Hash, Landmark, Languages, Layers, Move, Pencil, Plus, Printer, RotateCw, ScanLine,
+  Trash2, TriangleAlert, Wallet, X,
+} from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
+import BankCounter from "@/components/admin/cheques/BankCounter";
 import ChequeView from "@/components/admin/cheques/ChequeView";
+import ChequesNav, { setTabInUrl, tabFromUrl } from "@/components/admin/cheques/ChequesNav";
 import WarpModal from "@/components/admin/cheques/WarpModal";
 import InvoicePicker, { BATCH_KEY, OPEN_BATCH_KEY, PAY_KEY, linksTotal, outstanding, toLinks } from "@/components/admin/cheques/InvoicePicker";
 import ManufacturerPicker from "@/components/admin/cheques/ManufacturerPicker";
+import { Btn, Card, DateField, Empty, Field, IconBtn, Money, Segmented, inputCls, useToast } from "@/components/admin/cheques/ui";
+import { fmtDate } from "@/lib/chequeFormat";
 import {
   MM, BANKS, LABELS, PRESET_OPTIONS, SAMPLE, amountWords, fieldValues, makeProfile, toCents, today, upgradeLayout,
 } from "@/lib/chequeWriter";
@@ -16,12 +28,16 @@ import {
 // image, and print it onto the real cheque. Bank layouts (field positions,
 // words format, printer offsets, next cheque no.) are saved on the server
 // (backend internal/cheques) so every admin has the same setup. Printing a
-// cheque records it in the Cheque Register, linked to the POs it pays.
+// cheque records it in the Cheque Register, linked to the bills it pays.
+// Tabs: write, queue (the print queue), layout (behind ⚙ in the header,
+// shared with the register: ChequesNav).
 
-// The batch: the cheque queue, kept on the server (GET /admin/cheques/queue).
-// A queued cheque is already in the Cheque Register as Queued, with the
-// invoices it pays; printing gives it its number and marks it Made. Each is
-// shown as a form like the writer's plus its invoice links.
+// The queue: kept on the server (GET /admin/cheques/queue). A queued cheque
+// is already in the Cheque Register as Queued, with the bills it pays and
+// its cheque number, taken from the cheque book counter (BankCounter) as it
+// was queued; printing marks it Made. Cheque numbers all come from that
+// counter: the writer suggests its next number, and a number typed by hand
+// moves it on (backend internal/cheques/counter.go).
 //
 // The queue used to live in this browser's localStorage (BATCH_KEY); any
 // cheques still there are moved to the server the next time the page opens.
@@ -45,36 +61,31 @@ const fromQueue = (x) => ({
 });
 
 // A cheque form as the register takes a queued cheque (POST, or PUT to edit).
-// numbered: the cheque already has its number (from the bill list), so the
-// form's number is kept; otherwise it gets one when the queue is printed.
+// numbered: the form's number is kept; otherwise the server gives the
+// cheque book's next free number (a new one) or leaves it as it is.
 const queueBody = (f, ls, numbered = false) => ({
   method: "cheque", status: "queued", cheque_no: numbered && f.no.trim() ? f.no.trim() : null, payment_date: f.date || null, payee: f.payee.trim(),
   amount: toCents(f.amount) / 100, manufacturer_id: f.otherPayee ? null : f.manufacturerId, other_payee: !!f.otherPayee,
   ac_payee: !!f.acPayee, memo: f.memo || "", invoices: toLinks(ls),
 });
 
-// The number each queued cheque prints with: its own (given from the bill
-// list), else the next from the first cheque no., in queue order. null when
-// one needs a number and there is no first no.
-const queueNumbers = (batch, first) => {
-  const start = parseInt(first, 10);
-  const width = String(first || "").trim().length;
-  let k = 0;
-  return batch.map((x) => (x.form.no ? x.form.no : isNaN(start) ? null : String(start + k++).padStart(width, "0")));
-};
+// The cheque book's next number to suggest: the first free one.
+const bookNext = (c) => (c ? c.next_free || c.next_no || "" : "");
 
 // What stops a cheque being printed, or "" when it is fine.
 const chequeProblem = (f, links) => {
   if (!f.payee.trim()) return f.otherPayee ? "Enter a payee" : "Pick the manufacturer, or tick Other payee";
   if (!toCents(f.amount)) return "Enter a valid amount";
-  if (linksTotal(links) > toCents(f.amount) / 100 + 0.005) return "The invoices (less notes) come to more than the cheque";
+  if (linksTotal(links) > toCents(f.amount) / 100 + 0.005) return "The bills (less notes) come to more than the cheque";
   return "";
 };
 
 const ACTIVE_KEY = "cheques.active";
 const VIEW_KEY = "cheques.view";
 const ROT_KEY = "cheques.previewRot";
+const TIPS_KEY = "cheques.printTipsSeen";
 const SAVE_DELAY = 700;
+const TABS = ["write", "queue", "layout"];
 
 const fromServer = (s) => upgradeLayout({ ...s.data, id: s.id, name: s.name });
 const toServer = (p) => {
@@ -99,51 +110,63 @@ const writeStore = (k, v) => {
   } catch {}
 };
 
-const inputCls = "w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-500";
-const btnCls = "px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-800 bg-white hover:bg-gray-50";
-const primaryCls = "px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800";
-
 export default function ChequesPage() {
   const [profiles, setProfiles] = useState(null);
   const [error, setError] = useState("");
   const [activeId, setActiveId] = useState(null);
-  const [tab, setTab] = useState("write");
+  const [tab, setTabState] = useState("write");
   // payee: a manufacturer (manufacturerId) or, with otherPayee, anyone (a Marg party or typed)
   const [form, setForm] = useState({ no: "", date: today(), payee: "", partyCode: null, manufacturerId: null, otherPayee: false, amount: "", acPayee: true, memo: "" });
-  // the invoices this cheque pays: [{ inv, amount, own }] (see InvoicePicker)
+  // the bills this cheque pays: [{ inv, amount, own }] (see InvoicePicker)
   const [links, setLinks] = useState([]);
   const [sel, setSel] = useState("payee");
-  const [view, setView] = useState(() => (typeof window === "undefined" ? "cheque" : readStore(VIEW_KEY, "cheque")));
+  const [view, setView] = useState("cheque");
   const [saveState, setSaveState] = useState("");
   const [printJob, setPrintJob] = useState(null);
   const [warpFile, setWarpFile] = useState(null);
-  const [toast, setToast] = useState(null);
+  const [tips, setTips] = useState(null); // the print checklist, waiting to print: { run }
   const [batch, setBatchState] = useState([]); // the server queue as [{ id, form, links }]
   const [busy, setBusy] = useState(false);
-  const [editingId, setEditingId] = useState(null); // the batch cheque in the form
-  const [firstNo, setFirstNo] = useState(""); // the batch's first cheque no.
+  const [editingId, setEditingId] = useState(null); // the queued cheque in the form
+  const [counter, setCounter] = useState(null); // the cheque book: { bank, next_no, next_free, used_by }
+  const [counterEdit, setCounterEdit] = useState(null);
   const [viewId, setViewId] = useState(null); // the queued cheque shown in the preview
+  const [toast, say] = useToast();
   const profilesRef = useRef(null);
   const timers = useRef({});
   const inputs = useRef({});
-  const toastTimer = useRef(null);
+
+  const setTab = (t) => {
+    setTabState(t);
+    setTabInUrl(t);
+  };
 
   useEffect(() => {
     profilesRef.current = profiles;
   }, [profiles]);
 
-  const say = useCallback((msg, err) => {
-    setToast({ msg, err });
-    clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(null), err ? 8000 : 2600);
-  }, []);
+  const loadCounter = useCallback(async () => {
+    try {
+      const c = await apiFetch("/admin/cheques/bills/settings");
+      setCounter(c);
+      return c;
+    } catch (e) {
+      say(`Could not load the cheque book: ${e.message || "error"}`, true);
+      return null;
+    }
+  }, [say]);
+  // After a cheque took a number: the form suggests the cheque book's next one.
+  const nextIntoForm = useCallback(async () => {
+    const c = await loadCounter();
+    setForm((f) => ({ ...f, no: bookNext(c) }));
+  }, [loadCounter]);
 
   const loadQueue = useCallback(async () => {
     try {
       const r = await apiFetch("/admin/cheques/queue");
       setBatchState((r.queue || []).map(fromQueue));
     } catch (e) {
-      say(`Could not load the cheque queue: ${e.message || "error"}`, true);
+      say(`Could not load the print queue: ${e.message || "error"}`, true);
     }
   }, [say]);
 
@@ -172,21 +195,26 @@ export default function ChequesPage() {
       if (failed.length) localStorage.setItem(BATCH_KEY, JSON.stringify(failed));
       else localStorage.removeItem(BATCH_KEY);
     } catch {}
-    if (!failed.length) say(`Moved ${local.length} cheque${local.length > 1 ? "s" : ""} from this browser into the cheque queue (now on the server)`);
+    if (!failed.length) say(`Moved ${local.length} cheque${local.length > 1 ? "s" : ""} from this browser into the print queue (now on the server)`);
   }, [say]);
 
   // Load the layouts; the first time ever, add one per bank.
   useEffect(() => {
     (async () => {
-      // the queue on the server (after moving any left in this browser);
-      // the register asks to show it
-      moveLocalBatch().then(loadQueue);
+      setView(readStore(VIEW_KEY, "cheque"));
+      // the tab in the address (?tab=…; old links: batch), or the register's ask to show the queue
+      let t = tabFromUrl([...TABS, "batch"], "write");
+      if (t === "batch") t = "queue";
       try {
         if (sessionStorage.getItem(OPEN_BATCH_KEY)) {
           sessionStorage.removeItem(OPEN_BATCH_KEY);
-          setTab("batch");
+          t = "queue";
         }
       } catch {}
+      setTabState(t);
+      // the queue on the server (after moving any left in this browser)
+      moveLocalBatch().then(loadQueue);
+      const book = loadCounter();
       try {
         let list = (await apiFetch("/admin/cheques/profiles")).profiles;
         if (!list.length) {
@@ -203,8 +231,10 @@ export default function ChequesPage() {
           pay = JSON.parse(sessionStorage.getItem(PAY_KEY) || "null");
           sessionStorage.removeItem(PAY_KEY);
         } catch {}
+        if (pay) setTabState("write");
+        const c = await book;
         setForm((f) => ({
-          ...f, no: String(p.nextNo ?? ""), acPayee: !!p.acPayeeDefault,
+          ...f, no: bookNext(c), acPayee: !!p.acPayeeDefault,
           ...(pay && { payee: pay.payee || "", manufacturerId: pay.manufacturer_id || null, otherPayee: false, amount: pay.amount || "" }),
         }));
         if (pay?.invoices?.length) setLinks(pay.invoices.map((inv) => ({ inv, amount: outstanding(inv).toFixed(2), own: 0 })));
@@ -212,7 +242,7 @@ export default function ChequesPage() {
         setError(e.message || "Could not load cheque layouts");
       }
     })();
-  }, [loadQueue, moveLocalBatch]);
+  }, [loadQueue, moveLocalBatch, loadCounter]);
 
   // Saves a layout a moment after the last change to it.
   const saveNow = useCallback(async (id) => {
@@ -247,7 +277,7 @@ export default function ChequesPage() {
     const np = profiles.find((x) => x.id === id);
     setActiveId(id);
     writeStore(ACTIVE_KEY, String(id));
-    setForm((f) => ({ ...f, no: String(np.nextNo ?? ""), acPayee: !!np.acPayeeDefault }));
+    setForm((f) => ({ ...f, acPayee: !!np.acPayeeDefault }));
   };
 
   // ---- printing: the cheque goes into a portal that is all the page prints.
@@ -262,8 +292,11 @@ export default function ChequesPage() {
     };
   }, [printJob]);
 
+  // The print checklist the first time (until "don't show again"), then the print.
+  const withTips = (run) => (readStore(TIPS_KEY, "") ? run() : setTips({ run }));
+
   const clearForm = (np = p) => {
-    setForm({ no: String(np.nextNo ?? ""), date: today(), payee: "", partyCode: null, manufacturerId: null, otherPayee: false, amount: "", acPayee: !!np.acPayeeDefault, memo: "" });
+    setForm({ no: bookNext(counter), date: today(), payee: "", partyCode: null, manufacturerId: null, otherPayee: false, amount: "", acPayee: !!np.acPayeeDefault, memo: "" });
     setLinks([]);
   };
 
@@ -274,34 +307,39 @@ export default function ChequesPage() {
       await apiFetch("/admin/cheques/register", {
         method: "POST",
         body: JSON.stringify({
-          method: "cheque", bank: p.name, cheque_no: f.no.trim(), payment_date: f.date || null, payee: f.payee.trim(),
+          method: "cheque", bank: counter?.bank || p.name, cheque_no: f.no.trim(), payment_date: f.date || null, payee: f.payee.trim(),
           amount: toCents(f.amount) / 100, status: "made", source: "print", cheque_profile_id: p.id,
           manufacturer_id: f.otherPayee ? null : f.manufacturerId, other_payee: f.otherPayee,
           invoices: toLinks(ls),
         }),
       });
-      say(`Cheque ${f.no.trim()} added to the register${ls.length ? `, paying ${ls.length} invoice${ls.length > 1 ? "s" : ""}` : ""}`);
+      say(`Cheque ${f.no.trim()} added to the register${ls.length ? `, paying ${ls.length} bill${ls.length > 1 ? "s" : ""}` : ""}`);
     } catch (e) {
       say(`Printed, but not added to the register: ${e.message || "error"}`, true);
     }
   };
 
-  // ---- the batch (the server queue)
+  // ---- the queue (on the server)
   const addToBatch = async () => {
     const problem = chequeProblem(form, links);
     if (problem) return say(problem, true);
     if (busy) return;
     setBusy(true);
     try {
-      const numbered = !!batch.find((x) => x.id === editingId)?.form.no;
-      if (editingId) await apiFetch(`/admin/cheques/register/${editingId}`, { method: "PUT", body: JSON.stringify(queueBody(form, links, numbered)) });
-      else await apiFetch("/admin/cheques/register", { method: "POST", body: JSON.stringify(queueBody(form, links)) });
-      say(editingId ? "Queued cheque updated" : `Added to the cheque queue (${batch.length + 1}) and the register`);
+      // a new cheque left on the cheque book's suggested number takes the
+      // next free one on the server (which skips used leaves); a number
+      // typed by hand is kept
+      const typed = form.no.trim() && form.no.trim() !== bookNext(counter);
+      let saved;
+      if (editingId) saved = await apiFetch(`/admin/cheques/register/${editingId}`, { method: "PUT", body: JSON.stringify(queueBody(form, links, true)) });
+      else saved = await apiFetch("/admin/cheques/register", { method: "POST", body: JSON.stringify(queueBody(form, links, typed)) });
+      say(editingId ? "Queued cheque updated" : `Cheque #${saved.cheque_no} added to the print queue (${batch.length + 1})`, false, { label: "Open queue", run: () => setTab("queue") });
       setEditingId(null);
       clearForm();
-      await loadQueue();
+      await Promise.all([loadQueue(), nextIntoForm()]);
     } catch (e) {
       say(e.message || "Could not save to the queue", true);
+      if (/cheque number/i.test(e.message || "")) setCounterEdit({ bank: counter?.bank || "", next_no: bookNext(counter) });
     } finally {
       setBusy(false);
     }
@@ -312,11 +350,7 @@ export default function ChequesPage() {
     setEditingId(x.id);
     setTab("write");
   };
-  const moveBatchItem = async (i, dir) => {
-    const j = i + dir;
-    if (j < 0 || j >= batch.length) return;
-    const c = [...batch];
-    [c[i], c[j]] = [c[j], c[i]];
+  const reorderBatch = async (c) => {
     setBatchState(c);
     try {
       await apiFetch("/admin/cheques/queue/order", { method: "PUT", body: JSON.stringify({ ids: c.map((x) => x.id) }) });
@@ -335,25 +369,50 @@ export default function ChequesPage() {
       }
     }
     if (ids.includes(editingId)) setEditingId(null);
-    if (failed.length) say(`Could not remove ${failed.length}: ${failed[0]}`, true);
-    else say(ids.length > 1 ? `Removed ${ids.length} cheques from the queue` : "Removed from the queue and the register");
-    loadQueue();
+    await loadQueue();
+    return failed;
+  };
+  // Queued cheques from before numbering at queue time: number them now.
+  const numberQueue = async () => {
+    try {
+      const r = await apiFetch("/admin/cheques/queue/number", { method: "POST" });
+      say(`Numbered ${r.numbered.length} cheque${r.numbered.length === 1 ? "" : "s"}: ${r.numbered.map((x) => "#" + x.cheque_no).join(", ")}`);
+    } catch (e) {
+      say(e.message || "Could not number the queue", true);
+      if (/cheque number/i.test(e.message || "")) setCounterEdit({ bank: counter?.bank || "", next_no: bookNext(counter) });
+    }
+    await Promise.all([loadQueue(), nextIntoForm()]);
   };
 
-  // Prints every cheque in the queue as one job, one per page — each with
-  // its own number (given from the bill list), the rest numbered on from the
-  // first cheque no. — then each is marked Made in the register (it is there
-  // already, with its bill).
+  // One cheque out of the queue (and the register), with Undo: it goes back
+  // in, with its number if it had one (at the end of the queue).
+  const removeOne = async (x) => {
+    const failed = await removeBatchItems([x.id]);
+    if (failed.length) return say(`Could not remove: ${failed[0]}`, true);
+    say(`Removed ${x.form.payee} from the queue`, false, {
+      label: "Undo",
+      run: async () => {
+        try {
+          await apiFetch("/admin/cheques/register", { method: "POST", body: JSON.stringify(queueBody(x.form, x.links || [], !!x.form.no)) });
+          loadQueue();
+        } catch (e) {
+          say(`Could not put it back: ${e.message || "error"}`, true);
+        }
+      },
+    });
+  };
+
+  // Prints every cheque in the queue as one job, one per page, each with
+  // its own number — then each is marked Made in the register (it is there
+  // already, with its bills).
   const printBatch = async () => {
     if (!batch.length) return;
-    const nos = queueNumbers(batch, firstNo || String(p.nextNo ?? ""));
-    if (nos.some((n) => !n)) return say("Enter the first cheque no.", true);
+    if (batch.some((x) => !x.form.no)) return say("Some cheques have no number yet — click “Give them numbers” first", true);
     for (const [i, x] of batch.entries()) {
       const problem = chequeProblem(x.form, x.links || []);
       if (problem) return say(`Cheque ${i + 1} (${x.form.payee || "no payee"}): ${problem}`, true);
     }
-    const items = batch.map((x, i) => ({ ...x, form: { ...x.form, no: nos[i] } }));
-    const start = parseInt(nos.filter((n, i) => !batch[i].form.no)[0] ?? "", 10);
+    const items = batch;
     setPrintJob({ p, items: items.map((x) => x.form), mode: "print" });
     // a cheque the register could not mark has still been printed, so it is
     // named to fix by hand
@@ -368,22 +427,15 @@ export default function ChequesPage() {
     } catch (e) {
       failed = items.map((x) => ({ ...x, error: e.message || "error" }));
     }
-    // the layout's next no. moves on past the numbers given here
-    const given = batch.filter((x) => !x.form.no).length;
-    if (given && !isNaN(start)) {
-      const last = start + given - 1;
-      if (last + 1 > (p.nextNo || 0)) setActive((q) => ({ ...q, nextNo: last + 1 }));
-      setForm((f) => ({ ...f, no: String(Math.max(last + 1, p.nextNo || 0)) }));
-    }
-    setFirstNo("");
     setEditingId(null);
     loadQueue();
+    nextIntoForm();
     if (failed.length)
       say(
-        `Printed ${items.length}, but cheque${failed.length > 1 ? "s" : ""} ${failed.map((x) => x.form.no).join(", ")} could not be marked in the register (${failed[0].error}). Set ${failed.length > 1 ? "their numbers" : "its number"} in the Cheque Register by hand.`,
+        `Printed ${items.length}, but cheque${failed.length > 1 ? "s" : ""} ${failed.map((x) => x.form.no).join(", ")} could not be marked in the register (${failed[0].error}). Set ${failed.length > 1 ? "their numbers" : "its number"} in the Register by hand.`,
         true,
       );
-    else say(`Printed ${items.length} cheque${items.length > 1 ? "s" : ""} (${items.map((x) => x.form.no).join(", ")}) and marked them Made in the register`);
+    else say(`Printed ${items.length} cheque${items.length > 1 ? "s" : ""} (${items.map((x) => x.form.no).join(", ")}) and marked them Made`);
   };
 
   const print = () => {
@@ -401,80 +453,68 @@ export default function ChequesPage() {
           const r = await apiFetch("/admin/cheques/queue/printed", {
             method: "POST", body: JSON.stringify({ bank: p.name, cheque_profile_id: p.id, items: [{ id, cheque_no: f.no.trim() }] }),
           });
-          if (r.printed?.includes(id)) say(`Cheque ${f.no.trim()} printed and marked Made in the register`);
-          else say(`Printed, but this cheque was no longer in the queue — check the Cheque Register`, true);
+          if (r.printed?.includes(id)) say(`Cheque ${f.no.trim()} printed and marked Made`);
+          else say(`Printed, but this cheque was no longer in the queue — check the Register`, true);
         } catch (e) {
           say(`Printed, but the register was not updated: ${e.message || "error"}`, true);
         }
         loadQueue();
+        nextIntoForm();
       })();
-    } else record(form, links);
-    const n = parseInt(form.no, 10);
-    if (!isNaN(n) && n >= (p.nextNo || 0)) {
-      setActive((q) => ({ ...q, nextNo: n + 1 }));
-      clearForm({ ...p, nextNo: n + 1 });
-    } else clearForm();
+    } else record(form, links).then(nextIntoForm);
+    clearForm();
   };
 
-  if (error) return <div className="bg-red-50 border border-red-200 rounded-xl p-4 text-sm text-red-700">{error}</div>;
-  if (!p) return <Loader />;
+  const nav = (
+    <ChequesNav
+      here="/panel/cheques" active={tab} onTab={setTab} queueCount={batch.length}
+      aside={<BankCounter counter={counter} edit={counterEdit} setEdit={setCounterEdit} setCounter={(c) => { setCounter(c); setForm((f) => (editingId ? f : { ...f, no: bookNext(c) })); }} say={say} />}
+    />
+  );
+  if (error) return <>{nav}<div className="bg-red-50 border border-red-200 rounded-xl p-4 text-[14px] text-red-700">{error}</div></>;
+  if (!p) return <>{nav}<Loader /></>;
 
   const d =
     tab === "layout" && !toCents(form.amount) ? SAMPLE()
-    : tab === "batch" && batch.length ? queuePreview(batch, viewId, firstNo || String(p.nextNo ?? ""))
+    : tab === "queue" && batch.length ? queuePreview(batch, viewId)
     : form;
   const { warn, cents } = fieldValues(p, form);
 
   return (
     <>
-      <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold text-gray-800">Cheques</h2>
-          <p className="text-xs text-gray-400 mt-0.5">Write and print cheques on your bank&apos;s cheque leaf. Layouts are shared by every admin.</p>
-        </div>
-        <div className="flex items-center gap-3">
-          <span className={`text-xs ${saveState === "error" ? "text-red-600" : "text-gray-400"}`}>
-            {saveState === "saving" ? "Saving layout…" : saveState === "saved" ? "Layout saved" : saveState === "error" ? "Could not save layout" : ""}
-          </span>
-          <div className="inline-flex border border-gray-200 rounded-lg overflow-hidden bg-white">
-            {[["write", "Write cheque"], ["batch", `Queue${batch.length ? ` (${batch.length})` : ""}`], ["layout", "Layout & bank"]].map(([k, l]) => (
-              <button key={k} onClick={() => setTab(k)} className={`px-4 py-2 text-sm ${tab === k ? "bg-gray-900 text-white font-medium" : "text-gray-600 hover:bg-gray-50"}`}>
-                {l}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
+      {nav}
 
       {/* min-w-0: the preview is drawn at full cheque size and scaled down,
           and must not widen the page past the screen */}
-      <div className="grid gap-5 lg:grid-cols-[minmax(320px,430px)_minmax(0,1fr)] items-start">
+      <div className="grid gap-5 lg:grid-cols-[minmax(340px,460px)_minmax(0,1fr)] items-start">
         <div className="order-2 lg:order-1 min-w-0">
           {tab === "write" ? (
             <WritePanel
               profiles={profiles} p={p} form={form} setForm={setForm} cents={cents} warn={warn} inputs={inputs} links={links} setLinks={setLinks}
-              onProfile={switchProfile} onPrint={print}
+              counter={counter} onProfile={switchProfile} onPrint={() => withTips(print)}
               onClear={() => {
                 setEditingId(null);
                 clearForm();
               }}
               onAddBatch={addToBatch} editing={!!editingId} batchCount={batch.length} busy={busy}
             />
-          ) : tab === "batch" ? (
-            <BatchPanel
-              profiles={profiles} p={p} batch={batch} firstNo={firstNo} setFirstNo={setFirstNo} onProfile={switchProfile}
+          ) : tab === "queue" ? (
+            <QueuePanel
+              profiles={profiles} p={p} batch={batch} onNumber={numberQueue} onProfile={switchProfile}
               viewId={queuePreviewId(batch, viewId)} onView={setViewId}
-              onEdit={editBatchItem} onMove={moveBatchItem} onPrint={printBatch}
-              onRemove={(id) => removeBatchItems([id])}
-              onClearAll={() => {
+              onEdit={editBatchItem} onReorder={reorderBatch} onPrint={() => withTips(printBatch)}
+              onRemove={removeOne}
+              onClearAll={async () => {
                 if (!confirm(`Remove all ${batch.length} cheques from the queue and the register? Nothing has been printed.`)) return;
-                removeBatchItems(batch.map((x) => x.id));
+                const failed = await removeBatchItems(batch.map((x) => x.id));
+                if (failed.length) say(`Could not remove ${failed.length}: ${failed[0]}`, true);
+                else say(`Removed ${batch.length} cheques from the queue`);
               }}
             />
           ) : (
             <LayoutPanel
-              profiles={profiles} p={p} sel={sel} setSel={setSel} setActive={setActive} onProfile={switchProfile}
-              onWarp={setWarpFile} onTest={() => setPrintJob({ p, d: SAMPLE(), mode: "test" })}
+              profiles={profiles} p={p} sel={sel} setSel={setSel} setActive={setActive} onProfile={switchProfile} saveState={saveState}
+              onWarp={setWarpFile} onTest={() => withTips(() => setPrintJob({ p, d: SAMPLE(), mode: "test" }))}
               onAdd={async (kind) => {
                 try {
                   const base = kind === "dup" ? { ...structuredClone(p), name: p.name + " (copy)" } : makeProfile(kind);
@@ -507,7 +547,7 @@ export default function ChequesPage() {
         </div>
         <div className="order-1 lg:order-2 lg:sticky lg:top-4 min-w-0">
           <Preview
-            p={p} d={d} tab={tab} sel={sel} view={view}
+            p={p} d={d} tab={tab} sel={sel} view={tab === "layout" ? view : "cheque"}
             setView={(v) => {
               setView(v);
               writeStore(VIEW_KEY, v);
@@ -517,7 +557,7 @@ export default function ChequesPage() {
                 inputs.current[{ words1: "amount", words2: "amount" }[k] || k]?.focus();
                 return;
               }
-              if (tab !== "layout") return; // the batch preview is look only
+              if (tab !== "layout") return; // the queue preview is look only
               e.preventDefault();
               setSel(k);
               return k;
@@ -548,37 +588,131 @@ export default function ChequesPage() {
         />
       )}
 
+      {tips && (
+        <PrintTips
+          onCancel={() => setTips(null)}
+          onPrint={(never) => {
+            if (never) writeStore(TIPS_KEY, "1");
+            const run = tips.run;
+            setTips(null);
+            run();
+          }}
+        />
+      )}
+
       {printJob && createPortal(<PrintRoot job={printJob} />, document.body)}
 
-      {toast && (
-        <div className={`fixed bottom-5 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-lg text-sm text-white ${toast.err ? "bg-red-600" : "bg-gray-900"}`}>{toast.msg}</div>
-      )}
+      {toast}
     </>
   );
 }
 
+// ---- small shared parts ------------------------------------------------------
+
+// The bank layout to print with, as a compact select.
+function BankSelect({ profiles, p, onProfile }) {
+  return (
+    <div className="relative">
+      <Landmark className="size-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+      <select value={p.id} onChange={(e) => onProfile(Number(e.target.value))} className={`${inputCls} pl-9`}>
+        {profiles.map((x) => (
+          <option key={x.id} value={x.id}>{x.name}{x.account ? ` · ${x.account}` : ""}</option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function Toggle({ checked, onChange, label, inputRef }) {
+  return (
+    <label className="flex items-center justify-between gap-3 py-2 cursor-pointer select-none">
+      <span className="text-[14px] text-gray-800">{label}</span>
+      <span className="relative inline-flex">
+        <input ref={inputRef} type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} className="peer sr-only" />
+        <span className="w-10 h-6 rounded-full bg-gray-300 peer-checked:bg-navy-900 transition-colors peer-focus-visible:ring-4 peer-focus-visible:ring-indigo-100" />
+        <span className="absolute top-0.5 left-0.5 size-5 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4" />
+      </span>
+    </label>
+  );
+}
+
+const PRINT_TIPS = [
+  ["Margins", "None"],
+  ["Scale", "100% (not “Fit to page”)"],
+  ["Headers and footers", "Off"],
+  ["Cheque leaf", "In the tray the same way round as always"],
+];
+
+// Shown before printing until "don't show again": the print dialog settings.
+function PrintTips({ onCancel, onPrint }) {
+  const [never, setNever] = useState(true);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-navy-900/40 p-4" onMouseDown={(e) => e.target === e.currentTarget && onCancel()}>
+      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-6">
+        <div className="flex items-center gap-3 mb-4">
+          <span className="size-10 rounded-xl bg-navy-900 text-white flex items-center justify-center"><Printer className="size-5" /></span>
+          <div>
+            <h3 className="text-[17px] font-semibold text-gray-900">Before you print</h3>
+            <p className="text-[13px] text-gray-500">Set these in the print dialog so the cheque lines up.</p>
+          </div>
+        </div>
+        <ul className="rounded-xl border border-gray-200 divide-y divide-gray-100 mb-4">
+          {PRINT_TIPS.map(([k, v]) => (
+            <li key={k} className="flex justify-between gap-3 px-4 py-2.5 text-[14px]">
+              <span className="text-gray-600">{k}</span>
+              <span className="font-medium text-gray-900 text-right">{v}</span>
+            </li>
+          ))}
+        </ul>
+        <label className="flex items-center gap-2 text-[13px] text-gray-600 mb-5 cursor-pointer select-none">
+          <input type="checkbox" checked={never} onChange={(e) => setNever(e.target.checked)} className="size-4 accent-navy-900" />
+          Don&apos;t show this again
+        </label>
+        <div className="flex justify-end gap-2">
+          <Btn onClick={onCancel}>Cancel</Btn>
+          <Btn variant="primary" icon={Printer} onClick={() => onPrint(never)}>Print</Btn>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const printInfo = (
+  <>
+    In the print dialog: <b>Margins: None</b>, <b>Scale: 100%</b>, headers and footers off. Printing adds the cheque to the Register and moves the next cheque no. on by one.
+  </>
+);
+
 // ---- write -------------------------------------------------------------------
 
-function WritePanel({ profiles, p, form, setForm, cents, warn, inputs, links, setLinks, onProfile, onPrint, onClear, onAddBatch, editing, batchCount, busy }) {
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.type === "checkbox" ? e.target.checked : e.target.value }));
+function WritePanel({ profiles, p, form, setForm, cents, warn, inputs, links, setLinks, counter, onProfile, onPrint, onClear, onAddBatch, editing, batchCount, busy }) {
+  const next = bookNext(counter);
+  const noHint = editing ? "This queued cheque's own number"
+    : !next ? "Set the cheque book's next number (top right)"
+    : form.no.trim() === next ? `Next in the ${counter.bank ? counter.bank + " " : ""}cheque book`
+    : form.no.trim() ? `Typed by hand — the cheque book's next is #${next}` : null;
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
   const ref = (k) => (el) => (inputs.current[k] = el);
+  const memoOn = p.fields.memo?.show || !!form.memo;
   return (
-    <div className="bg-white rounded-xl border border-gray-200 p-5">
-      <Field label="Bank / cheque layout">
-        <select value={p.id} onChange={(e) => onProfile(Number(e.target.value))} className={inputCls}>
-          {profiles.map((x) => (
-            <option key={x.id} value={x.id}>{x.name}{x.account ? ` · ${x.account}` : ""}</option>
-          ))}
-        </select>
-      </Field>
-      <div className="grid grid-cols-2 gap-3">
-        <Field label="Cheque no.">
-          <input value={form.no} onChange={set("no")} inputMode="numeric" className={inputCls} />
+    <Card title={editing ? "Edit queued cheque" : "Write a cheque"} icon={editing ? Pencil : FileText} info={printInfo}>
+      {editing && (
+        <p className="mb-4 flex items-start gap-2 px-3 py-2.5 rounded-lg bg-indigo-50 text-indigo-900 text-[13px] ring-1 ring-inset ring-indigo-200">
+          <Pencil className="size-4 mt-px shrink-0" /> Editing a queued cheque. Save it back to the queue, print it now, or Clear to leave it as it was.
+        </p>
+      )}
+      <div className="grid grid-cols-[1fr_150px] gap-3">
+        <Field label="Bank">
+          <BankSelect profiles={profiles} p={p} onProfile={onProfile} />
         </Field>
-        <Field label="Date">
-          <input ref={ref("date")} type="date" value={form.date} onChange={set("date")} className={inputCls} />
+        <Field label="Cheque no.">
+          <div className="relative">
+            <Hash className="size-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input value={form.no} onChange={set("no")} inputMode="numeric" className={`${inputCls} pl-8 tabular-nums font-medium`} />
+          </div>
         </Field>
       </div>
+      {noHint && <p className={`-mt-2 mb-4 text-[12px] ${!editing && next && form.no.trim() && form.no.trim() !== next ? "text-amber-700" : "text-gray-500"}`}>{noHint}</p>}
       <Field label="Pay to">
         <ManufacturerPicker
           value={{ manufacturer_id: form.manufacturerId, payee: form.payee, other_payee: form.otherPayee }}
@@ -592,116 +726,143 @@ function WritePanel({ profiles, p, form, setForm, cents, warn, inputs, links, se
         />
       </Field>
       <Field label="Amount">
-        <input ref={ref("amount")} value={form.amount} onChange={set("amount")} inputMode="decimal" placeholder="0.00" autoComplete="off" className={inputCls} />
+        <div className="relative">
+          <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[18px] text-gray-400">₹</span>
+          <input ref={ref("amount")} value={form.amount} onChange={set("amount")} inputMode="decimal" placeholder="0.00" autoComplete="off"
+            className={`${inputCls} h-12 pl-8 text-[20px] font-semibold tabular-nums`} />
+        </div>
+        <p className={`mt-1.5 text-[13px] italic ${cents ? "text-gray-600" : "text-gray-400"}`}>{cents ? amountWords(cents, p.lang) : "Amount in words shows here"}</p>
       </Field>
-      <Field label="Amount in words">
-        <div className="min-h-10 px-3 py-2 bg-gray-50 border border-dashed border-gray-300 rounded-lg text-sm text-gray-800">{cents ? amountWords(cents, p.lang) : "—"}</div>
+      <Field label="Cheque date">
+        <div ref={ref("date")} tabIndex={-1}>
+          <DateField value={form.date} onChange={(v) => setForm((f) => ({ ...f, date: v }))} />
+        </div>
       </Field>
-      <Field label="Pays invoices" hint="recorded with the cheque in the Cheque Register">
+      <Field label="Bills this pays" info="Recorded with the cheque in the Register, so these bills leave To pay.">
         <InvoicePicker links={links} setLinks={setLinks} total={cents / 100} manufacturerId={form.otherPayee ? null : form.manufacturerId} />
       </Field>
-      <label className="flex items-center gap-2 text-sm text-gray-800 mb-3 cursor-pointer select-none">
-        <input ref={ref("acpayee")} type="checkbox" checked={form.acPayee} onChange={set("acPayee")} />
-        Account payee crossing (A/C PAYEE)
-      </label>
-      <Field label="Memo / notes" hint="printed only if the memo field is switched on in Layout">
-        <input ref={ref("memo")} value={form.memo} onChange={set("memo")} autoComplete="off" className={inputCls} />
-      </Field>
-      {editing && (
-        <p className="mb-2 px-3 py-2 rounded-lg bg-blue-50 text-blue-800 text-sm">Editing a queued cheque. Save it back to the queue, print it now, or Clear to leave it as it was.</p>
-      )}
-      <div className="flex flex-wrap gap-2 mt-1">
-        {!editing && <button onClick={onPrint} className={primaryCls}>Print cheque</button>}
-        <button onClick={onAddBatch} disabled={busy} className={`${editing ? primaryCls : btnCls} disabled:opacity-60`}>
-          {busy ? "Saving…" : editing ? "Save to queue" : `Add to queue${batchCount ? ` (${batchCount})` : ""}`}
-        </button>
-        <button onClick={onClear} className={btnCls}>Clear</button>
+      <div className="border-t border-gray-100 mb-2">
+        <Toggle inputRef={ref("acpayee")} checked={form.acPayee} onChange={(v) => setForm((f) => ({ ...f, acPayee: v }))} label="A/C PAYEE crossing" />
       </div>
-      {warn.length > 0 && <div className="mt-3 bg-amber-50 text-amber-800 rounded-lg px-3 py-2 text-sm">{warn.join(" ")}</div>}
-      <p className="text-xs text-gray-400 mt-3">
-        Printing adds the cheque to the Cheque Register and moves the next cheque no. on by one. In the print dialog set Margins: None, Scale: 100% and turn off headers and footers.
-      </p>
-    </div>
+      {memoOn && (
+        <Field label="Memo" hint={p.fields.memo?.show ? null : "Not printed — the memo is off in this layout"}>
+          <input ref={ref("memo")} value={form.memo} onChange={set("memo")} autoComplete="off" className={inputCls} />
+        </Field>
+      )}
+      {warn.length > 0 && (
+        <div className="mb-3 flex items-start gap-2 bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-200 rounded-lg px-3 py-2 text-[13px]">
+          <TriangleAlert className="size-4 mt-px shrink-0" /> {warn.join(" ")}
+        </div>
+      )}
+      <div className="flex flex-wrap gap-2 pt-2">
+        {!editing && <Btn variant="primary" icon={Printer} onClick={onPrint}>Print cheque</Btn>}
+        <Btn variant={editing ? "primary" : "secondary"} icon={Layers} busy={busy} onClick={onAddBatch}>
+          {editing ? "Save to queue" : `Add to queue${batchCount ? ` (${batchCount})` : ""}`}
+        </Btn>
+        <Btn variant="ghost" icon={X} onClick={onClear} className="ml-auto">Clear</Btn>
+      </div>
+    </Card>
   );
 }
 
-// ---- batch -------------------------------------------------------------------
-
-const money = (v) => "₹" + (Number(v) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// ---- queue -------------------------------------------------------------------
 
 // The queued cheque shown in the preview: the one clicked, else the first.
 const queuePreviewId = (batch, viewId) => (batch.some((x) => x.id === viewId) ? viewId : batch[0]?.id);
-const queuePreview = (batch, viewId, first) => {
-  const id = queuePreviewId(batch, viewId);
-  const i = batch.findIndex((x) => x.id === id);
-  return { ...batch[i].form, no: queueNumbers(batch, first)[i] || "" };
-};
+const queuePreview = (batch, viewId) => batch.find((x) => x.id === queuePreviewId(batch, viewId)).form;
 
-function BatchPanel({ profiles, p, batch, firstNo, setFirstNo, onProfile, onEdit, onMove, onRemove, onClearAll, onPrint, viewId, onView }) {
-  const nos = queueNumbers(batch, firstNo || String(p.nextNo ?? ""));
-  const noOf = (i) => nos[i] || "—";
+function QueuePanel({ profiles, p, batch, onNumber, onProfile, onEdit, onReorder, onRemove, onClearAll, onPrint, viewId, onView }) {
+  const router = useRouter();
+  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const unnumbered = batch.filter((x) => !x.form.no).length;
   const total = batch.reduce((s, x) => s + (Number(x.form.amount) || 0), 0);
+  const onDragEnd = ({ active, over }) => {
+    if (!over || active.id === over.id) return;
+    const from = batch.findIndex((x) => x.id === active.id), to = batch.findIndex((x) => x.id === over.id);
+    onReorder(arrayMove(batch, from, to));
+  };
+
+  if (batch.length === 0)
+    return (
+      <Card>
+        <Empty icon={Layers} title="The print queue is empty">
+          Tick bills in To pay, or click “+ Cheque” on a bill in the bill list. Queued cheques wait here to be printed together.
+        </Empty>
+        <div className="flex justify-center -mt-6 pb-4">
+          <Btn icon={Wallet} onClick={() => router.push("/panel/cheque-register?tab=topay")}>Go to To pay</Btn>
+        </div>
+      </Card>
+    );
+
   return (
-    <div className="bg-white rounded-xl border border-gray-200 p-5">
-      <Field label="Bank / cheque layout">
-        <select value={p.id} onChange={(e) => onProfile(Number(e.target.value))} className={inputCls}>
-          {profiles.map((x) => (
-            <option key={x.id} value={x.id}>{x.name}{x.account ? ` · ${x.account}` : ""}</option>
-          ))}
-        </select>
+    <Card
+      title="Print queue" icon={Layers}
+      info={<>One print job, one cheque per page, in this order, with the numbers shown (each took its number from the cheque book when it was queued). Put those cheque leaves in the tray in the same order. Each cheque is already in the Register as Queued; printing marks it Made. {printInfo}</>}
+    >
+      <Field label="Bank">
+        <BankSelect profiles={profiles} p={p} onProfile={onProfile} />
       </Field>
       {unnumbered > 0 && (
-        <Field label="First cheque no." hint={`for the ${unnumbered} cheque${unnumbered > 1 ? "s" : ""} without a number; next on this layout is ${p.nextNo ?? "—"}`}>
-          <input value={firstNo} onChange={(e) => setFirstNo(e.target.value)} placeholder={String(p.nextNo ?? "")} inputMode="numeric" className={inputCls} />
-        </Field>
+        <div className="mb-4 flex items-center gap-3 rounded-lg bg-amber-50 ring-1 ring-inset ring-amber-200 px-3 py-2.5 text-[13px] text-amber-900">
+          <TriangleAlert className="size-4 shrink-0" />
+          <span className="flex-1">{unnumbered} cheque{unnumbered > 1 ? "s have" : " has"} no number yet (queued before numbering at queue time).</span>
+          <Btn size="sm" icon={Hash} onClick={onNumber}>Give them numbers</Btn>
+        </div>
       )}
 
-      {batch.length === 0 ? (
-        <p className="py-6 text-center text-sm text-gray-400">
-          The print queue is empty. Click &ldquo;+ Cheque&rdquo; on a bill in the Cheque Register&apos;s Purchase bills list.
-        </p>
-      ) : (
-        <>
-          <ol className="divide-y divide-gray-100 border border-gray-200 rounded-lg mb-3">
-            {batch.map((x, i) => (
-              <li
-                key={x.id}
-                onClick={() => onView(x.id)}
-                title="Show this cheque in the preview"
-                className={`px-3 py-2.5 flex items-start gap-2 cursor-pointer ${x.id === viewId ? "bg-blue-50 ring-1 ring-inset ring-blue-200" : "hover:bg-gray-50"}`}
-              >
-                <span className="w-16 shrink-0 text-xs font-mono text-gray-500 pt-0.5">{noOf(i)}</span>
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-medium text-gray-900 truncate">{x.form.payee}</p>
-                  <p className="text-xs text-gray-500">
-                    {x.form.date} · {(x.links || []).length ? `${x.links.length} invoice${x.links.length > 1 ? "s" : ""}` : "no invoices"}
-                    {x.form.acPayee ? " · A/C payee" : ""}
-                  </p>
-                  <div className="flex gap-3 mt-1 text-xs" onClick={(e) => e.stopPropagation()}>
-                    <button onClick={() => onEdit(x)} className="text-blue-600 hover:underline">Edit</button>
-                    <button onClick={() => onRemove(x.id)} className="text-red-600 hover:underline">Remove</button>
-                    <button onClick={() => onMove(i, -1)} disabled={i === 0} className="text-gray-500 disabled:text-gray-300">↑</button>
-                    <button onClick={() => onMove(i, 1)} disabled={i === batch.length - 1} className="text-gray-500 disabled:text-gray-300">↓</button>
-                  </div>
-                </div>
-                <span className="text-sm font-semibold text-gray-900 whitespace-nowrap">{money(x.form.amount)}</span>
-              </li>
+      <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+        <SortableContext items={batch.map((x) => x.id)} strategy={verticalListSortingStrategy}>
+          <ol className="rounded-xl border border-gray-200 divide-y divide-gray-100 mb-3 overflow-hidden">
+            {batch.map((x) => (
+              <QueueRow key={x.id} x={x} no={x.form.no} on={x.id === viewId} onView={onView} onEdit={onEdit} onRemove={onRemove} />
             ))}
           </ol>
-          <p className="text-sm text-gray-700 text-right mb-3">
-            {batch.length} cheque{batch.length > 1 ? "s" : ""} · <b>{money(total)}</b>
-          </p>
-          <div className="flex flex-wrap gap-2">
-            <button onClick={onPrint} className={primaryCls}>Print queue ({batch.length})</button>
-            <button onClick={onClearAll} className={btnCls}>Remove all</button>
-          </div>
-          <p className="text-xs text-gray-400 mt-3">
-            One print job, one cheque per page, in this order, with the numbers shown. Put those {batch.length} cheque leaves in the tray in the same order, the same way round as for a single cheque. Each cheque is already in the Cheque Register as Queued; printing marks it Made. In the print dialog set Margins: None, Scale: 100% and turn off headers and footers.
-          </p>
-        </>
-      )}
-    </div>
+        </SortableContext>
+      </DndContext>
+
+      <div className="flex items-baseline justify-between px-1 mb-4 text-[14px]">
+        <span className="text-gray-500">{batch.length} cheque{batch.length > 1 ? "s" : ""}</span>
+        <Money v={total} strong className="text-[17px] text-gray-900" />
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Btn variant="primary" icon={Printer} onClick={onPrint}>Print all {batch.length}</Btn>
+        <Btn variant="ghost" icon={Trash2} onClick={onClearAll} className="ml-auto text-red-600 hover:bg-red-50">Remove all</Btn>
+      </div>
+    </Card>
+  );
+}
+
+function QueueRow({ x, no, on, onView, onEdit, onRemove }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: x.id });
+  const n = (x.links || []).length;
+  return (
+    <li
+      ref={setNodeRef}
+      style={{ transform: CSS.Transform.toString(transform), transition }}
+      onClick={() => onView(x.id)}
+      title="Show this cheque in the preview"
+      className={`relative flex items-center gap-2 pl-1 pr-2 py-2.5 cursor-pointer bg-white ${isDragging ? "z-10 shadow-lg ring-1 ring-gray-300" : ""} ${on ? "bg-indigo-50/70" : "hover:bg-gray-50"}`}
+    >
+      {on && <span className="absolute left-0 inset-y-0 w-0.5 bg-indigo-500" />}
+      <button type="button" {...attributes} {...listeners} onClick={(e) => e.stopPropagation()} className="p-1.5 text-gray-300 hover:text-gray-600 cursor-grab active:cursor-grabbing touch-none" aria-label="Drag to reorder">
+        <GripVertical className="size-4" />
+      </button>
+      <span className={`shrink-0 min-w-[68px] text-center px-1.5 py-0.5 rounded-md text-[12px] font-semibold tabular-nums ${no ? "bg-gray-100 text-gray-700" : "bg-amber-50 text-amber-700"}`}>
+        {no ? `#${no}` : "no no."}
+      </span>
+      <div className="flex-1 min-w-0 px-1">
+        <p className="text-[14px] font-medium text-gray-900 truncate">{x.form.payee}</p>
+        <p className="text-[12px] text-gray-500 flex items-center gap-1.5">
+          {fmtDate(x.form.date)} · {n ? `${n} bill${n > 1 ? "s" : ""}` : "no bills linked"}
+          {!x.form.acPayee && <span className="text-amber-700 font-medium">· no A/C payee</span>}
+        </p>
+      </div>
+      <Money v={x.form.amount} className="text-[14px] font-semibold text-gray-900" />
+      <div className="flex" onClick={(e) => e.stopPropagation()}>
+        <IconBtn icon={Pencil} label="Edit" onClick={() => onEdit(x)} />
+        <IconBtn icon={Trash2} label="Remove from the queue" tone="red" onClick={() => onRemove(x)} />
+      </div>
+    </li>
   );
 }
 
@@ -769,9 +930,9 @@ function PayeeInput({ value, partyCode, onChange, inputRef }) {
           } else if (e.key === "Escape") setOpen(false);
         }}
       />
-      {partyCode && <p className="text-xs text-gray-500 mt-1">Marg party <span className="font-medium text-gray-700">{partyCode}</span></p>}
+      {partyCode && <p className="text-[12px] text-gray-500 mt-1">Marg party <span className="font-medium text-gray-700 tabular-nums">{partyCode}</span></p>}
       {open && list.length > 0 && !partyCode && (
-        <ul className="absolute z-20 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-72 overflow-auto text-sm">
+        <ul className="absolute z-20 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-xl shadow-xl max-h-72 overflow-auto text-[14px]">
           {list.map((x, i) => (
             <li
               key={x.party_code}
@@ -780,10 +941,10 @@ function PayeeInput({ value, partyCode, onChange, inputRef }) {
                 pick(x);
               }}
               onMouseEnter={() => setHi(i)}
-              className={`px-3 py-2 cursor-pointer ${i === hi ? "bg-gray-100" : ""}`}
+              className={`px-3 py-2 cursor-pointer ${i === hi ? "bg-indigo-50/70" : ""}`}
             >
               <span className="text-gray-900">{x.name}</span>
-              <span className="block text-xs text-gray-400">
+              <span className="block text-[12px] text-gray-500 tabular-nums">
                 {x.party_code}
                 {x.city ? ` · ${x.city}` : ""} · {KIND_NAMES[x.kind] || x.kind}
               </span>
@@ -797,7 +958,7 @@ function PayeeInput({ value, partyCode, onChange, inputRef }) {
 
 // ---- layout ------------------------------------------------------------------
 
-function LayoutPanel({ profiles, p, sel, setSel, setActive, onProfile, onAdd, onDelete, onWarp, onTest }) {
+function LayoutPanel({ profiles, p, sel, setSel, setActive, onProfile, onAdd, onDelete, onWarp, onTest, saveState }) {
   const [preset, setPreset] = useState("bank:sbi");
   const f = p.fields[sel];
   // Inputs bound to a setting of the layout (path) or of the selected field (f:key).
@@ -811,8 +972,8 @@ function LayoutPanel({ profiles, p, sel, setSel, setActive, onProfile, onAdd, on
   const text = (path, props) => <input value={val(path) ?? ""} onChange={(e) => put(path, e.target.value)} className={inputCls} {...props} />;
   const num = (path, step = 0.5, props) => <NumInput value={val(path)} step={step} onChange={(v) => put(path, v)} {...props} />;
   const check = (path, label) => (
-    <label className="flex items-center gap-2 text-sm text-gray-800 mb-2 cursor-pointer select-none">
-      <input type="checkbox" checked={!!val(path)} onChange={(e) => put(path, e.target.checked)} />
+    <label className="flex items-center gap-2 text-[14px] text-gray-800 mb-2.5 cursor-pointer select-none">
+      <input type="checkbox" checked={!!val(path)} onChange={(e) => put(path, e.target.checked)} className="size-4 accent-navy-900" />
       {label}
     </label>
   );
@@ -821,14 +982,17 @@ function LayoutPanel({ profiles, p, sel, setSel, setActive, onProfile, onAdd, on
       {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
     </select>
   );
+  const saved = (
+    <span className={`text-[12px] ${saveState === "error" ? "text-red-600" : "text-gray-400"}`}>
+      {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : saveState === "error" ? "Could not save" : ""}
+    </span>
+  );
 
   return (
-    <>
-      <Card title="Bank layout">
+    <div className="space-y-4">
+      <Card title="Bank layout" icon={Landmark} actions={saved} info="Layouts are shared by every admin. Changes save by themselves.">
         <Field label="Layout">
-          <select value={p.id} onChange={(e) => onProfile(Number(e.target.value))} className={inputCls}>
-            {profiles.map((x) => <option key={x.id} value={x.id}>{x.name}{x.account ? ` · ${x.account}` : ""}</option>)}
-          </select>
+          <BankSelect profiles={profiles} p={p} onProfile={onProfile} />
         </Field>
         <Field label="New from preset">
           <select value={preset} onChange={(e) => setPreset(e.target.value)} className={inputCls}>
@@ -839,17 +1003,16 @@ function LayoutPanel({ profiles, p, sel, setSel, setActive, onProfile, onAdd, on
           </select>
         </Field>
         <div className="flex flex-wrap gap-2">
-          <button onClick={() => onAdd(preset)} className={btnCls}>Add layout</button>
-          <button onClick={() => onAdd("dup")} className={btnCls}>Duplicate</button>
-          <button onClick={onDelete} className={`${btnCls} text-red-600`}>Delete</button>
+          <Btn size="sm" icon={Plus} onClick={() => onAdd(preset)}>Add layout</Btn>
+          <Btn size="sm" icon={Copy} onClick={() => onAdd("dup")}>Duplicate</Btn>
+          <Btn size="sm" variant="danger" icon={Trash2} onClick={onDelete} className="ml-auto">Delete</Btn>
         </div>
       </Card>
 
-      <Card title="Details">
+      <Card title="Details" icon={FileText}>
         <Field label="Layout name">{text("name")}</Field>
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Account label" hint="not printed">{text("account")}</Field>
-          <Field label="Next cheque no.">{num("nextNo", 1)}</Field>
+        <Field label="Account label" hint="Not printed. Cheque numbers come from the cheque book (top right).">{text("account")}</Field>
+        <div className="grid grid-cols-2 gap-x-3">
           <Field label="Cheque width (mm)">{num("width", 0.1)}</Field>
           <Field label="Cheque height (mm)">{num("height", 0.1)}</Field>
         </div>
@@ -863,81 +1026,76 @@ function LayoutPanel({ profiles, p, sel, setSel, setActive, onProfile, onAdd, on
         <Field label="Signatory label" hint='e.g. "For Moulins Pharma Pvt Ltd"'>{text("signLabelText")}</Field>
       </Card>
 
-      <Card title="Field positions" note="drag in the preview, or use the arrow keys (Shift = 5 mm)">
+      <Card title="Field positions" icon={Move} info="Drag a field in the preview, or select it and use the arrow keys (Shift = 5 mm).">
         <Field label="Field">
           <select value={sel} onChange={(e) => setSel(e.target.value)} className={inputCls}>
             {Object.entries(LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
           </select>
         </Field>
         {check("f:show", "Print this field")}
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-3 gap-x-3">
           <Field label="X (mm)">{num("f:x")}</Field>
           <Field label="Y (mm)">{num("f:y")}</Field>
           <Field label="Width (mm)">{num("f:w")}</Field>
-          <Field label="Font size (pt)">{num("f:size")}</Field>
-          <Field label="Align">{select("f:align", [["left", "left"], ["center", "center"], ["right", "right"]])}</Field>
+          <Field label="Size (pt)">{num("f:size")}</Field>
+          <Field label="Align">{select("f:align", [["left", "Left"], ["center", "Centre"], ["right", "Right"]])}</Field>
           <Field label="Rotate (°)">{num("f:rot", 1)}</Field>
         </div>
       </Card>
 
-      <Card title="Amount & date format">
-        <div className="grid grid-cols-2 gap-3">
+      <Card title="Amount & date format" icon={Languages}>
+        <div className="grid grid-cols-2 gap-x-3">
           <Field label="Number system">{select("lang.system", [["indian", "Indian (lakh, crore)"], ["intl", "International (million)"]])}</Field>
           <Field label="Figures decimals">{select("lang.decimals", [["auto", "Only if paise"], ["always", "Always"]])}</Field>
         </div>
-        <Field label="Words template — {major}, {minorPart}, {minor}, {cents}">{text("lang.wordsTemplate")}</Field>
-        <Field label="Paise template (used when paise ≠ 0) — {minor}, {cents}">{text("lang.minorTemplate")}</Field>
-        <Field label="Figures template — {amount}">{text("lang.amountTemplate")}</Field>
+        <Field label="Words template" info="{major}, {minorPart}, {minor}, {cents}">{text("lang.wordsTemplate")}</Field>
+        <Field label="Paise template" info="Used when paise ≠ 0 — {minor}, {cents}">{text("lang.minorTemplate")}</Field>
+        <Field label="Figures template" info="{amount}">{text("lang.amountTemplate")}</Field>
         {check("lang.upper", "UPPERCASE words")}
         {check("lang.hyphen", "Hyphenate (Twenty-Five)")}
         {check("lang.useAnd", 'Use "and" after hundred (One Hundred and Five)')}
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-2 gap-x-3 mt-2">
           <Field label="Date format">{text("date.format", { placeholder: "DDMMYYYY" })}</Field>
           <Field label="Box pitch (mm)">{num("date.pitch", 0.1)}</Field>
         </div>
         {check("date.boxed", "Print date into boxes (one digit per box)")}
       </Card>
 
-      <Card title="Scanned cheque background" note="preview only, never printed">
-        <Field label="Upload a photo or scan of your blank cheque">
+      <Card title="Scanned cheque background" icon={ScanLine} info="Preview only, never printed. After uploading, click the cheque's 4 corners: the photo is straightened and stretched to the exact cheque size, so any angle works. Then drag each field onto its line.">
+        <Field label="Photo or scan of your blank cheque">
           <input
-            type="file" accept="image/*" className="text-sm text-gray-700"
+            type="file" accept="image/*"
+            className="text-[13px] text-gray-700 file:mr-3 file:h-9 file:px-3 file:rounded-lg file:border file:border-gray-300 file:bg-white file:text-[13px] file:font-medium file:text-gray-800 hover:file:bg-gray-50"
             onChange={(e) => {
               if (e.target.files[0]) onWarp(e.target.files[0]);
               e.target.value = "";
             }}
           />
         </Field>
-        <Field label="Opacity">
-          <input type="range" min="0.1" max="1" step="0.05" value={p.bgOpacity ?? 0.5} onChange={(e) => put("bgOpacity", Number(e.target.value))} className="w-full" />
+        <Field label={`Opacity · ${Math.round((p.bgOpacity ?? 0.5) * 100)}%`}>
+          <input type="range" min="0.1" max="1" step="0.05" value={p.bgOpacity ?? 0.5} onChange={(e) => put("bgOpacity", Number(e.target.value))} className="w-full accent-navy-900" />
         </Field>
-        <button onClick={() => put("bg", null)} className={btnCls}>Remove background</button>
-        <p className="text-xs text-gray-400 mt-2">
-          After uploading, click the cheque&apos;s 4 corners and the photo is straightened and stretched to the exact cheque size, so any angle works. Then drag each field onto its line.
-        </p>
+        <Btn size="sm" icon={X} onClick={() => put("bg", null)}>Remove background</Btn>
       </Card>
 
-      <Card title="Printing">
+      <Card title="Printing" icon={Printer} info="Print the test on plain paper and hold it over a real cheque against the light. If everything is shifted, change the calibration. If only one field is off, move that field.">
         <Field label="Paper">
           {select("pageMode", [["cheque", "Cheque-sized page (feed cheque directly)"], ["a4", "A4 sheet (cheque placed at offset)"], ["letter", "US Letter sheet (cheque placed at offset)"]])}
         </Field>
-        <Field label="Cheque goes into the printer" hint="the offsets are to the turned cheque's top-left corner">
+        <Field label="Cheque goes into the printer" hint="The offsets are to the turned cheque's top-left corner.">
           {select("orient", [["h", "Lying flat (horizontal)"], ["left", "Upright, top edge on the left"], ["right", "Upright, top edge on the right"]])}
         </Field>
         {check("feedCentre", "Centre the cheque left to right on the sheet")}
-        <div className="grid grid-cols-2 gap-3">
-          {!p.feedCentre && <Field label="Cheque offset X on sheet (mm)">{num("feedX")}</Field>}
-          <Field label="Cheque offset Y on sheet (mm)">{num("feedY")}</Field>
-          <Field label="Printer calibration X (mm)">{num("calX")}</Field>
-          <Field label="Printer calibration Y (mm)">{num("calY")}</Field>
+        <div className="grid grid-cols-2 gap-x-3">
+          {!p.feedCentre && <Field label="Offset X on sheet (mm)">{num("feedX")}</Field>}
+          <Field label="Offset Y on sheet (mm)">{num("feedY")}</Field>
+          <Field label="Calibration X (mm)">{num("calX")}</Field>
+          <Field label="Calibration Y (mm)">{num("calY")}</Field>
         </div>
-        <Field label="Printer scale (%)" hint="if the printer shrinks the page, e.g. 97.6 when prints come out 97.6% of real size">{num("printScale", 0.1)}</Field>
-        <button onClick={onTest} className={btnCls}>Print alignment test</button>
-        <p className="text-xs text-gray-400 mt-2">
-          In the print dialog set <b>Margins: None</b>, <b>Scale: 100%</b> and turn off headers/footers. Print the test on plain paper and hold it over a real cheque against the light. If everything is shifted, change the calibration. If only one field is off, move that field.
-        </p>
+        <Field label="Printer scale (%)" hint="If the printer shrinks the page, e.g. 97.6 when prints come out 97.6% of real size.">{num("printScale", 0.1)}</Field>
+        <Btn icon={Crosshair} onClick={onTest}>Print alignment test</Btn>
       </Card>
-    </>
+    </div>
   );
 }
 
@@ -974,11 +1132,13 @@ function Preview({ p, d, tab, sel, view, setView, onFieldPointerDown, moveField 
     return () => ro.disconnect();
   }, []);
 
-  // the cheque view can be turned in 90° steps (on screen only — printing
-  // follows the layout's printer setting)
-  const [rot, setRot] = useState(() => (typeof window === "undefined" ? 0 : Number(readStore(ROT_KEY, 0)) || 0));
+  // in Layout, the cheque view can be turned in 90° steps (on screen only —
+  // printing follows the layout's printer setting)
+  const layout = tab === "layout";
+  const [rotSaved, setRot] = useState(() => (typeof window === "undefined" ? 0 : Number(readStore(ROT_KEY, 0)) || 0));
+  const rot = layout ? rotSaved : 0;
   const turnPreview = () => {
-    const r = (rot + 90) % 360;
+    const r = (rotSaved + 90) % 360;
     setRot(r);
     writeStore(ROT_KEY, String(r));
   };
@@ -1014,27 +1174,20 @@ function Preview({ p, d, tab, sel, view, setView, onFieldPointerDown, moveField 
     </OnSheet>
   ) : (
     <div style={{ transformOrigin: "0 0", transform: { 90: `translateX(${p.height}mm) rotate(90deg)`, 180: `translate(${p.width}mm, ${p.height}mm) rotate(180deg)`, 270: `translateY(${p.width}mm) rotate(270deg)` }[rot] }}>
-      <ChequeView p={p} d={d} mode="preview" sel={tab === "layout" ? sel : null} onFieldPointerDown={down} />
+      <ChequeView p={p} d={d} mode="preview" sel={layout ? sel : null} onFieldPointerDown={down} />
     </div>
   );
   return (
-    <div className="bg-white rounded-xl border border-gray-200 p-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <h3 className="text-sm font-semibold text-gray-900">Preview</h3>
+    <Card
+      title="Preview" icon={Eye}
+      actions={layout && (
         <div className="flex items-center gap-2">
-          {!sheet && (
-            <button onClick={turnPreview} title="Turn the preview 90° clockwise" className="px-3 py-1 text-xs border border-gray-200 rounded-lg text-gray-600 hover:bg-gray-50">
-              ↻ Rotate{rot ? ` (${rot}°)` : ""}
-            </button>
-          )}
-          <div className="inline-flex border border-gray-200 rounded-lg overflow-hidden">
-            {[["cheque", "Cheque"], ["sheet", letter ? "On Letter sheet" : "On A4 sheet"]].map(([k, l]) => (
-              <button key={k} onClick={() => setView(k)} className={`px-3 py-1 text-xs ${view === k ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-50"}`}>{l}</button>
-            ))}
-          </div>
+          {!sheet && <Btn size="sm" variant="ghost" icon={RotateCw} onClick={turnPreview} title="Turn the preview 90° clockwise">{rot ? `${rot}°` : "Rotate"}</Btn>}
+          <Segmented size="sm" value={view} onChange={setView} options={[["cheque", "Cheque"], ["sheet", letter ? "On Letter" : "On A4"]]} />
         </div>
-      </div>
-      <div ref={wrapRef} className="relative overflow-hidden" style={{ height: h * MM * scale + 2 }}>
+      )}
+    >
+      <div ref={wrapRef} className="relative overflow-hidden rounded-lg" style={{ height: h * MM * scale + 2 }}>
         <div
           style={{
             width: `${w}mm`, height: `${h}mm`, transform: `scale(${scale})`, transformOrigin: "0 0",
@@ -1045,19 +1198,19 @@ function Preview({ p, d, tab, sel, view, setView, onFieldPointerDown, moveField 
           {cheque}
         </div>
       </div>
-      <p className="text-xs text-gray-400 mt-2">
+      <p className="text-[12px] text-gray-500 mt-3">
         {sheet
           ? `${letter ? "US Letter" : "A4"} sheet (${w} × ${h} mm) · cheque ${p.width} × ${p.height} mm${upright(p) ? ", upright" : ""}${p.feedCentre ? ", centred" : ""} at ${+(feedAt(p)[0] + p.calX).toFixed(2)}, ${+(feedAt(p)[1] + p.calY).toFixed(2)} mm from top-left${p.pageMode === "cheque" ? " · paper is set to cheque-sized, so this view is only for reference" : ""}`
-          : `${p.width} × ${p.height} mm`}
-        {sheet ? "" : tab === "layout" ? " · drag fields to position them" : " · click a field to edit it"}
+          : `${p.name} · ${p.width} × ${p.height} mm`}
+        {sheet ? "" : layout ? " · drag fields to position them" : tab === "write" ? " · click a field to edit it" : ""}
       </p>
-    </div>
+    </Card>
   );
 }
 
 // The only thing on the page when printing: the cheque at its real size,
 // placed where the layout's paper, offsets and calibration put it.
-// A batch (job.items) prints one cheque per page, each placed the same way.
+// A queue (job.items) prints one cheque per page, each placed the same way.
 function PrintRoot({ job }) {
   const { p, d, mode } = job;
   const items = job.items || [d];
@@ -1126,32 +1279,6 @@ function OnSheet({ p, left, top, children }) {
   );
 }
 
-// ---- small parts -------------------------------------------------------------
-
-function Card({ title, note, children }) {
-  return (
-    <div className="bg-white rounded-xl border border-gray-200 p-5 mb-4">
-      <h3 className="text-sm font-semibold text-gray-900 mb-3">
-        {title}
-        {note && <span className="font-normal text-gray-400"> — {note}</span>}
-      </h3>
-      {children}
-    </div>
-  );
-}
-
-function Field({ label, hint, children }) {
-  return (
-    <div className="mb-3">
-      <label className="block text-xs text-gray-500 mb-1">
-        {label}
-        {hint && <span className="text-gray-400"> ({hint})</span>}
-      </label>
-      {children}
-    </div>
-  );
-}
-
 // A number box that lets "12." or "" be typed on the way to a number: it
 // shows the draft while focused and the saved value otherwise.
 function NumInput({ value, onChange, step }) {
@@ -1168,7 +1295,7 @@ function NumInput({ value, onChange, step }) {
         const n = Number(e.target.value);
         if (e.target.value !== "" && isFinite(n)) onChange(n);
       }}
-      className={inputCls}
+      className={`${inputCls} tabular-nums`}
     />
   );
 }

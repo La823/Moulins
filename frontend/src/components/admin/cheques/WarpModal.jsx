@@ -113,7 +113,7 @@ export default function WarpModal({ file, width, height, onDone, onCancel }) {
           className="block max-w-full my-3 cursor-crosshair touch-none bg-gray-100 rounded-md"
         />
         <div className="flex flex-wrap gap-2">
-          <button disabled={pts.length < 4} onClick={() => apply(pts)} className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 disabled:opacity-40">
+          <button disabled={pts.length < 4} onClick={() => apply(pts)} className="px-4 py-2 bg-navy-900 text-white rounded-lg text-sm font-medium hover:bg-navy-800 disabled:opacity-40">
             Straighten &amp; use
           </button>
           <button disabled={!ready} onClick={whole} className="px-4 py-2 border border-gray-300 rounded-lg text-sm text-gray-800 hover:bg-gray-50">

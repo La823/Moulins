@@ -6,6 +6,17 @@
 
 @theme {
   --font-sans: var(--font-albert-sans), ui-sans-serif, system-ui, sans-serif;
+  /* cheque pages: banker's navy, cheque-paper ivory, a touch of gold */
+  --color-navy-950: #0b1730;
+  --color-navy-900: #12264a;
+  --color-navy-800: #1a345f;
+  --color-navy-700: #234476;
+  --color-navy-100: #dfe6f2;
+  --color-navy-50: #eef2f8;
+  --color-paper: #f4f1e9;
+  --color-gold-300: #e6cf94;
+  --color-gold-400: #d4b46a;
+  --color-gold-500: #b8954a;
   --font-heading: var(--font-erode), ui-sans-serif, system-ui, sans-serif;
 }
 
@@ -76,4 +87,11 @@ h1, h2, h3, h4, h5, h6 {
   .animate-logo-ring {
     animation: none;
   }
+}
+
+/* Cheque pages (components/admin/cheques/ChequeShell): section titles use
+   the page's Inter, not the Erode display face; the page title keeps Erode. */
+.cheque-ui h3,
+.cheque-ui h4 {
+  font-family: inherit;
 }

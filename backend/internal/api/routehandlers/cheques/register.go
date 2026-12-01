@@ -105,7 +105,7 @@ func checkPayment(in *cheques.PaymentInput, isNew, queued bool) string {
 	if in.Amount <= 0 || math.IsNaN(in.Amount) || in.Amount > 1e11 {
 		return "enter the amount"
 	}
-	// a queued cheque gets its number when it is printed
+	// a new queued cheque without a number gets the cheque book's next one
 	if isNew && in.Status == "queued" {
 		queued = true
 		if in.Method != "cheque" {
@@ -171,6 +171,9 @@ func savePayment(db *pgxpool.Pool, isNew bool) http.HandlerFunc {
 			return
 		}
 		id, err := cheques.SavePayment(r.Context(), db, id, in, actorID(r))
+		if counterError(w, err) {
+			return
+		}
 		if errors.Is(err, cheques.ErrNotFound) {
 			http.Error(w, "payment not found", http.StatusNotFound)
 			return

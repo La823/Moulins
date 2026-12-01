@@ -2,7 +2,8 @@ package cheques
 
 // The cheque queue (admin only): cheques waiting to be printed, kept on the
 // server (internal/cheques/queue.go). They are created through
-// POST /admin/cheques/register with status "queued".
+// POST /admin/cheques/register with status "queued" (numbered then, from the
+// cheque book counter) or POST /admin/cheques/bills/cheque.
 
 import (
 	"encoding/json"
@@ -14,6 +15,37 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lavanyaarora/server/internal/cheques"
 )
+
+// counterError answers a cheque book counter problem (unset, or every
+// number from it already used), or says it wasn't one.
+func counterError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, cheques.ErrNoNextCheque):
+		http.Error(w, "set the next cheque number first (the cheque book at the top of the Cheques page)", http.StatusConflict)
+	case errors.Is(err, cheques.ErrChequeUsed):
+		http.Error(w, "the next 200 cheque numbers are all in the register already — set the next cheque number to your cheque book's next leaf", http.StatusConflict)
+	default:
+		return false
+	}
+	return true
+}
+
+// POST /admin/cheques/queue/number — numbers the queued cheques still
+// without one, from the cheque book counter. Returns {numbered: [{id, cheque_no}]}.
+func NumberQueueHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		out, err := cheques.NumberQueue(r.Context(), db, actorID(r))
+		if counterError(w, err) {
+			return
+		}
+		if err != nil {
+			log.Printf("cheque queue number: %v", err)
+			http.Error(w, "could not number the queue", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"numbered": out})
+	}
+}
 
 // GET /admin/cheques/queue — queued cheques in print order, with their invoices.
 func QueueHandler(db *pgxpool.Pool) http.HandlerFunc {

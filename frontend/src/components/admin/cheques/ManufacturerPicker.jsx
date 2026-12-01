@@ -1,14 +1,15 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { Factory, Search, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { inputCls } from "@/components/admin/cheques/ui";
 
 // Choosing who a payment goes to: one of our manufacturers (searched by
 // name, MFR code or Marg party code), or — ticked — someone else, typed in.
 // Manufacturer names follow Marg's, so the name filled in is the one on the
 // supplier's bills. Used by the cheque register and the cheque writer.
 
-const inputCls = "w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 bg-white focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-500";
 
 let cache = null; // the manufacturer list, loaded once per page visit
 
@@ -56,22 +57,24 @@ export default function ManufacturerPicker({ value, onChange, otherInput }) {
       {value.other_payee ? (
         otherInput || <input value={value.payee} onChange={(e) => onChange({ ...value, payee: e.target.value })} placeholder="Name on the cheque" className={inputCls} />
       ) : picked ? (
-        <div className="flex items-center gap-2 px-3 py-2 border border-gray-300 rounded-lg text-sm bg-gray-50">
+        <div className="flex items-center gap-3 px-3 py-2 border border-gray-300 rounded-lg bg-gray-50">
+          <span className="size-8 rounded-lg bg-white ring-1 ring-gray-200 flex items-center justify-center shrink-0"><Factory className="size-4 text-gray-500" /></span>
           <div className="flex-1 min-w-0">
-            <div className="text-gray-900 truncate">{picked.name}</div>
-            <div className="text-xs text-gray-400">
+            <div className="text-[14px] font-medium text-gray-900 truncate">{picked.name}</div>
+            <div className="text-[12px] text-gray-500 tabular-nums">
               {picked.code}{picked.marg_parties.length ? ` · Marg ${picked.marg_parties.map((p) => p.party_code).join(", ")}` : " · not linked to Marg"}
             </div>
           </div>
-          <button type="button" onClick={() => onChange({ ...value, manufacturer_id: null, payee: "" })} className="text-gray-400 hover:text-gray-700 px-1" title="Change">✕</button>
+          <button type="button" onClick={() => onChange({ ...value, manufacturer_id: null, payee: "" })} className="p-1.5 rounded-md text-gray-400 hover:text-gray-800 hover:bg-white" title="Change" aria-label="Change"><X className="size-4" /></button>
         </div>
       ) : (
         <div className="relative">
+          <Search className="size-4 text-gray-400 absolute left-3 top-5 -translate-y-1/2 pointer-events-none" />
           <input
             value={q}
             autoComplete="off"
             placeholder="Manufacturer — type name, MFR code or Marg code"
-            className={inputCls}
+            className={`${inputCls} pl-9`}
             onChange={(e) => {
               setQ(e.target.value);
               setOpen(true);
@@ -79,9 +82,9 @@ export default function ManufacturerPicker({ value, onChange, otherInput }) {
             onFocus={() => setOpen(true)}
             onBlur={() => setTimeout(() => setOpen(false), 150)}
           />
-          {value.payee && <p className="text-xs text-amber-700 mt-1">Recorded as “{value.payee}” — pick the manufacturer it is.</p>}
+          {value.payee && <p className="text-[12px] text-amber-700 mt-1">Recorded as “{value.payee}” — pick the manufacturer it is.</p>}
           {open && shown.length > 0 && (
-            <ul className="absolute z-30 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-72 overflow-auto text-sm">
+            <ul className="absolute z-30 left-0 right-0 mt-1 bg-white border border-gray-200 rounded-xl shadow-xl max-h-72 overflow-auto text-[14px]">
               {shown.map((m) => (
                 <li
                   key={m.id}
@@ -91,10 +94,10 @@ export default function ManufacturerPicker({ value, onChange, otherInput }) {
                     setQ("");
                     setOpen(false);
                   }}
-                  className="px-3 py-2 cursor-pointer hover:bg-gray-50"
+                  className="px-3 py-2 cursor-pointer hover:bg-indigo-50/60"
                 >
                   <span className="text-gray-900">{m.name}</span>
-                  <span className="block text-xs text-gray-400">
+                  <span className="block text-[12px] text-gray-500 tabular-nums">
                     {m.code}{m.marg_parties.length ? ` · Marg ${m.marg_parties.map((p) => p.party_code).join(", ")}` : ""}{m.marg_flag ? " · needs linking" : ""}
                   </span>
                 </li>
@@ -103,10 +106,11 @@ export default function ManufacturerPicker({ value, onChange, otherInput }) {
           )}
         </div>
       )}
-      <label className="flex items-center gap-2 text-xs text-gray-600 mt-1.5 cursor-pointer select-none">
+      <label className="flex items-center gap-2 text-[13px] text-gray-600 mt-2 cursor-pointer select-none">
         <input
           type="checkbox"
           checked={!!value.other_payee}
+          className="size-4 accent-navy-900"
           onChange={(e) => onChange({ manufacturer_id: null, payee: e.target.checked ? value.payee : "", other_payee: e.target.checked })}
         />
         Other payee — not a manufacturer (rent, salary, services…)

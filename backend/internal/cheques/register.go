@@ -318,6 +318,23 @@ func SavePayment(ctx context.Context, db *pgxpool.Pool, id int64, in PaymentInpu
 	defer tx.Rollback(ctx)
 
 	in.Bank, in.ChequeNo, in.PaymentDate = blank(in.Bank), blank(in.ChequeNo), blank(in.PaymentDate)
+	// a cheque queued without a number takes the next one from the cheque
+	// book counter (and its bank, when none is given); a number typed by
+	// hand moves the counter past it
+	if id == 0 && in.Status == "queued" && in.Method == "cheque" && in.ChequeNo == nil {
+		no, bank, _, err := takeChequeNo(ctx, tx)
+		if err != nil {
+			return 0, err
+		}
+		in.ChequeNo = &no
+		if in.Bank == nil && bank != "" {
+			in.Bank = &bank
+		}
+	} else if in.Method == "cheque" && in.ChequeNo != nil {
+		if err := passCounter(ctx, tx, *in.ChequeNo); err != nil {
+			return 0, err
+		}
+	}
 	if id == 0 {
 		err = tx.QueryRow(ctx, `
 			INSERT INTO supplier_payments (method, bank, cheque_no, payment_date, payee, manufacturer_id, amount, status, cheque_profile_id, source, created_by, marg_party_code,
