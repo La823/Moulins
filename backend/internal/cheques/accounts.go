@@ -193,6 +193,15 @@ type SupplierAccount struct {
 	MargBills   *float64 `json:"marg_bills"`   // Marg's purchases from them up to then
 	MargBalance *float64 `json:"marg_balance"` // what Marg's live ledger says we owe them now (− an advance); nil without a live balance
 	BillsToEnd  float64  `json:"bills_to_end"` // our bills from them up to then
+
+	// Marg's own figures adding up (the current year, all from Marg):
+	// opening + bills - debit notes - payments - other entries = what we
+	// should owe; Diff = that - what Marg says we owe (0: they match).
+	Opening   *float64 `json:"opening"`    // we owed at the start of the year (Marg)
+	MargPaid  float64  `json:"marg_paid"`  // payments to them this year in Marg's ledger
+	MargOther float64  `json:"marg_other"` // other entries this year (journals, credit notes...): + took off what we owe
+	Expected  *float64 `json:"expected"`   // what we should owe by the sum
+	Diff      *float64 `json:"diff"`       // expected - Marg's balance
 }
 
 // Accounts lists every supplier with a bill or a payment in the year.
@@ -239,9 +248,14 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 	var margs []margRow
 	var names []nameRow
 	type balRow struct {
-		k   string
-		owe float64
+		k        string
+		owe, opn float64
 	}
+	type yearRow struct {
+		k           string
+		paid, other float64
+	}
+	var years []yearRow
 	var bals []balRow
 	err = parallel(
 		func() error { // bills: the year's, and those up to the comparison date
@@ -317,7 +331,7 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 		},
 		func() error { // Marg's live balances (− credit: what we owe)
 			rows, err := db.Query(ctx, `
-				SELECT `+ledgerKeySQL+` AS k, -SUM(l.balance)::float8
+				SELECT `+ledgerKeySQL+` AS k, -SUM(l.balance)::float8, -SUM(l.opening)::float8
 				FROM marg_ede_party_balances l
 				WHERE $1 = '' OR `+ledgerKeySQL+` = $1
 				GROUP BY 1`, only)
@@ -327,10 +341,32 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 			defer rows.Close()
 			for rows.Next() {
 				var r balRow
-				if err := rows.Scan(&r.k, &r.owe); err != nil {
+				if err := rows.Scan(&r.k, &r.owe, &r.opn); err != nil {
 					return err
 				}
 				bals = append(bals, r)
+			}
+			return rows.Err()
+		},
+		func() error { // the year's payments and other entries in Marg's ledger
+			rows, err := db.Query(ctx, `
+				SELECT `+ledgerKeySQL+` AS k,
+					COALESCE(SUM(l.debit - l.credit) FILTER (WHERE l.voucher_kind = 'payment'), 0)::float8,
+					COALESCE(SUM(l.debit - l.credit) FILTER (WHERE l.voucher_kind NOT IN ('purchase', 'payment', 'debit_note')), 0)::float8
+				FROM v_marg_party_ledger l
+				WHERE l.voucher_date BETWEEN $1::date AND $2::date AND `+supplierLedgerSQL+`
+				  AND ($3 = '' OR `+ledgerKeySQL+` = $3)
+				GROUP BY 1`, from, to, only)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var r yearRow
+				if err := rows.Scan(&r.k, &r.paid, &r.other); err != nil {
+					return err
+				}
+				years = append(years, r)
 			}
 			return rows.Err()
 		},
@@ -389,10 +425,27 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 			a.MargToEnd, a.MargBills = &p, &b
 		}
 	}
+	current := fy == CurrentFY()
 	for _, r := range bals {
 		if a, ok := accts[r.k]; ok {
-			v := r.owe
+			v, o := r.owe, r.opn
 			a.MargBalance = &v
+			if current { // Marg's opening is the current year's
+				a.Opening = &o
+			}
+		}
+	}
+	for _, r := range years {
+		if a, ok := accts[r.k]; ok {
+			a.MargPaid, a.MargOther = r.paid, r.other
+		}
+	}
+	// does it add up? opening + bills - notes - payments - other = balance
+	for _, a := range accts {
+		if a.Opening != nil && a.MargBalance != nil {
+			e := *a.Opening + a.BillsTotal - a.Notes - a.MargPaid - a.MargOther
+			d := e - *a.MargBalance
+			a.Expected, a.Diff = &e, &d
 		}
 	}
 	for _, r := range names {

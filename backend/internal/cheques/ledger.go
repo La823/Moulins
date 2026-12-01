@@ -70,10 +70,34 @@ var bookKinds = map[string]string{"A": "purchase", "P": "payment", "R": "receipt
 
 // ManufacturerLedger is one manufacturer's account, all its Marg parties together.
 func ManufacturerLedger(ctx context.Context, db *pgxpool.Pool, id uuid.UUID) (*ManufacturerAccount, error) {
-	a := &ManufacturerAccount{PartyCodes: []string{}, Entries: []LedgerEntry{}}
+	var codes []string
 	if err := db.QueryRow(ctx, `
-		SELECT COALESCE(array_agg(party_code ORDER BY party_code), '{}') FROM manufacturer_marg_parties WHERE manufacturer_id = $1`, id).Scan(&a.PartyCodes); err != nil {
+		SELECT COALESCE(array_agg(party_code ORDER BY party_code), '{}') FROM manufacturer_marg_parties WHERE manufacturer_id = $1`, id).Scan(&codes); err != nil {
 		return nil, err
+	}
+	return partyLedger(ctx, db, codes)
+}
+
+// KeyLedger is a supplier's account by its key: "m:<manufacturer id>" or "p:<party code>".
+func KeyLedger(ctx context.Context, db *pgxpool.Pool, key string) (*ManufacturerAccount, error) {
+	if strings.HasPrefix(key, "m:") {
+		id, err := uuid.Parse(strings.TrimPrefix(key, "m:"))
+		if err != nil {
+			return nil, ErrNotFound
+		}
+		return ManufacturerLedger(ctx, db, id)
+	}
+	if c := strings.TrimSpace(strings.TrimPrefix(key, "p:")); strings.HasPrefix(key, "p:") && c != "" {
+		return partyLedger(ctx, db, []string{c})
+	}
+	return nil, ErrNotFound
+}
+
+// partyLedger is the account of these Marg parties together.
+func partyLedger(ctx context.Context, db *pgxpool.Pool, codes []string) (*ManufacturerAccount, error) {
+	a := &ManufacturerAccount{PartyCodes: codes, Entries: []LedgerEntry{}}
+	if a.PartyCodes == nil {
+		a.PartyCodes = []string{}
 	}
 	a.Ledger = GetLedgerState(ctx, db)
 	if len(a.PartyCodes) == 0 {

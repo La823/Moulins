@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Banknote, CalendarClock, CalendarDays, Clock, Layers, Scale, Settings2, TriangleAlert, Wallet } from "lucide-react";
+import { CalendarDays, Clock, Layers, Scale, Settings2, TriangleAlert, Wallet } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import BankCounter from "@/components/admin/cheques/BankCounter";
 import ChequesNav, { setTabInUrl, tabFromUrl } from "@/components/admin/cheques/ChequesNav";
-import { Btn, Segmented, StatCard, cardCls, useToast } from "@/components/admin/cheques/ui";
+import { Segmented, StatCard, cardCls, useToast } from "@/components/admin/cheques/ui";
 import ToPayTab from "@/components/admin/cheques/register/ToPay";
 import PaymentsTab from "@/components/admin/cheques/register/Payments";
 import PaymentDrawer from "@/components/admin/cheques/register/PaymentDrawer";
@@ -88,19 +88,16 @@ export default function ChequeRegisterPage() {
     <>
       <ChequesNav
         here="/panel/cheque-register" active={tab} onTab={setTab} queueCount={stats?.queue_count}
-        actions={<Btn icon={Banknote} onClick={() => setEditing({ draft: {} })} title="Record a payment already made: NEFT, cash, or a cheque written by hand">Record payment</Btn>}
         aside={<BankCounter counter={counter} edit={counterEdit} setEdit={setCounterEdit} setCounter={setCounter} say={say} onOpen={(id) => setEditing({ id })} />}
       />
 
       {(tab === "topay" || tab === "payments") && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
           <StatCard icon={Wallet} label="To pay" value={!stats ? "…" : ok ? inrShort(stats.balance) : "—"} sub={ok && `${stats.suppliers} suppliers, less debit notes`}
             onClick={() => { setTab("topay"); setView("bills"); setIntent((x) => ({ n: x.n + 1 })); }} />
           <DueCard stats={ok ? stats : null} loading={!stats} active={dueActive} onPick={(due) => billsFiltered({ due })} />
           <StatCard icon={Layers} tone="indigo" label="In print queue" value={!stats ? "…" : ok ? String(stats.queue_count) : "—"} sub={ok && (stats.queue_count ? inrShort(stats.queue_total) : "nothing waiting")}
             onClick={() => router.push("/panel/cheques?tab=queue")} />
-          <StatCard icon={CalendarClock} tone="sky" label="Post-dated" value={!stats ? "…" : ok ? String(stats.post_dated) : "—"} sub={ok && `${stats.handed_over} handed over, not cleared`}
-            onClick={() => { setTab("payments"); setIntent((x) => ({ n: x.n + 1, postDated: true })); }} active={tab === "payments" && intent.postDated} />
         </div>
       )}
 

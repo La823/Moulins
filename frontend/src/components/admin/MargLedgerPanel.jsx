@@ -31,18 +31,21 @@ export function OwedChip({ owed }) {
   );
 }
 
-export default function MargLedgerPanel({ manufacturerId }) {
+// manufacturerId, or accountKey ("m:<id>" / "p:<party code>") for any supplier;
+// hideLink leaves out the way to the cheque check; flat drops the top rule.
+export default function MargLedgerPanel({ manufacturerId, accountKey, hideLink, flat }) {
   const [a, setA] = useState(null);
   const [failed, setFailed] = useState("");
   useEffect(() => {
     let off = false;
-    apiFetch(`/admin/cheques/ledger?manufacturer=${manufacturerId}`)
+    apiFetch(accountKey ? `/admin/cheques/ledger?key=${encodeURIComponent(accountKey)}` : `/admin/cheques/ledger?manufacturer=${manufacturerId}`)
       .then((x) => !off && setA(x))
       .catch((e) => !off && setFailed(e.message || "Could not load the ledger"));
     return () => {
       off = true;
     };
-  }, [manufacturerId]);
+  }, [manufacturerId, accountKey]);
+  const wrap = flat ? "" : "mt-5 pt-4 border-t border-gray-100";
 
   const head = (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 mb-3">
@@ -52,16 +55,16 @@ export default function MargLedgerPanel({ manufacturerId }) {
       {a?.party_codes?.length > 0 && <span className="text-[12px] text-gray-400 tabular-nums">Marg {a.party_codes.join(", ")}</span>}
     </div>
   );
-  if (failed) return <div className="mt-5 pt-4 border-t border-gray-100">{head}<p className="text-sm text-gray-500">{failed}</p></div>;
+  if (failed) return <div className={wrap}>{head}<p className="text-sm text-gray-500">{failed}</p></div>;
   if (!a)
     return (
-      <div className="mt-5 pt-4 border-t border-gray-100">
+      <div className={wrap}>
         {head}
         <div className="grid grid-cols-4 gap-3 animate-pulse">{[0, 1, 2, 3].map((i) => <div key={i} className="h-14 rounded-lg bg-gray-100" />)}</div>
       </div>
     );
   if (!a.party_codes.length)
-    return <div className="mt-5 pt-4 border-t border-gray-100">{head}<p className="text-sm text-gray-500">Not linked to a Marg party yet — link it under Cheques › Suppliers › Credit &amp; Marg links.</p></div>;
+    return <div className={wrap}>{head}<p className="text-sm text-gray-500">Not linked to a Marg party yet — link it under Cheques › Suppliers › Credit &amp; Marg links.</p></div>;
 
   const tiles = [
     ["Opening (1 Apr)", a.opening, "we owed"],
@@ -70,7 +73,7 @@ export default function MargLedgerPanel({ manufacturerId }) {
     ["We owe now", a.owed, a.owed != null && a.owed < -0.5 ? "advance" : null],
   ];
   return (
-    <div className="mt-5 pt-4 border-t border-gray-100">
+    <div className={wrap}>
       {head}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-4">
         {tiles.map(([label, v, sub], i) => (
@@ -122,10 +125,12 @@ export default function MargLedgerPanel({ manufacturerId }) {
           )}
         </div>
       )}
-      <Link href={`/panel/cheque-register?tab=suppliers&account=${encodeURIComponent("m:" + manufacturerId)}`}
-        className="inline-flex items-center gap-1 mt-3 text-sm font-medium text-indigo-700 hover:text-indigo-900">
-        Check each cheque against the register <ArrowRight className="size-4" />
-      </Link>
+      {!hideLink && (
+        <Link href={`/panel/cheque-register?tab=suppliers&account=${encodeURIComponent(accountKey || "m:" + manufacturerId)}`}
+          className="inline-flex items-center gap-1 mt-3 text-sm font-medium text-indigo-700 hover:text-indigo-900">
+          Does it add up? See it under Cheques <ArrowRight className="size-4" />
+        </Link>
+      )}
     </div>
   );
 }

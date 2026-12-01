@@ -104,14 +104,25 @@ func LedgerBalancesHandler(db *pgxpool.Pool) http.HandlerFunc {
 // the latest entries.
 func ManufacturerLedgerHandler(db *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		id, err := uuid.Parse(r.URL.Query().Get("manufacturer"))
-		if err != nil {
-			http.Error(w, "which manufacturer?", http.StatusBadRequest)
+		// ?manufacturer=<id>, or ?key=m:<id> | p:<party code> for any supplier
+		var a *cheques.ManufacturerAccount
+		var err error
+		if k := strings.TrimSpace(r.URL.Query().Get("key")); k != "" {
+			a, err = cheques.KeyLedger(r.Context(), db, k)
+		} else {
+			id, perr := uuid.Parse(r.URL.Query().Get("manufacturer"))
+			if perr != nil {
+				http.Error(w, "which manufacturer?", http.StatusBadRequest)
+				return
+			}
+			a, err = cheques.ManufacturerLedger(r.Context(), db, id)
+		}
+		if errors.Is(err, cheques.ErrNotFound) {
+			http.Error(w, "which supplier?", http.StatusBadRequest)
 			return
 		}
-		a, err := cheques.ManufacturerLedger(r.Context(), db, id)
 		if err != nil {
-			log.Printf("manufacturer ledger %s: %v", id, err)
+			log.Printf("ledger %s: %v", r.URL.RawQuery, err)
 			http.Error(w, "could not load the ledger", http.StatusInternalServerError)
 			return
 		}

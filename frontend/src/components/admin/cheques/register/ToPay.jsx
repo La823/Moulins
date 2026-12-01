@@ -921,9 +921,9 @@ function PaidBy({ b, say, changed }) {
 // a supplier's key, as the accounts endpoint takes it
 const supplierKey = (s) => (s.manufacturer_id ? "m:" + s.manufacturer_id : "p:" + ((s.invoices[0] || s.notes[0])?.party_code || ""));
 
-// Inside an opened supplier: what we owe them by Marg's ledger and by the
-// register (all time, to today from Marg's live ledger), the year's payments both
-// ways, how many payments need checking, and the way to the full check.
+// Inside an opened supplier: does their year add up in Marg? opening + bills
+// − debit notes − payments − other entries against what Marg says we owe
+// (the register's payments are left out for now), and the way to the details.
 function LedgerStrip({ k, onOpenAccount }) {
   const [d, setD] = useState(null);
   const [failed, setFailed] = useState("");
@@ -947,37 +947,35 @@ function LedgerStrip({ k, onOpenAccount }) {
         <div className="h-4 w-32 bg-gray-100 rounded" />
       </div>
     );
-  if (d.marg_owed == null)
-    return <div className={`${box} text-[13px] text-gray-500 flex items-center gap-2`}><BookOpen className="size-4 text-gray-400" /> No lines for them in Marg&apos;s ledger yet.</div>;
+  if (d.marg_balance == null)
+    return <div className={`${box} text-[13px] text-gray-500 flex items-center gap-2`}><BookOpen className="size-4 text-gray-400" /> No balance for them in Marg&apos;s ledger yet.</div>;
 
-  const diff = d.ours_owed - d.marg_owed;
-  const issues = d.payments_list.filter((p) => p.match === "not_in_marg" || p.match === "amount_differs").length + d.marg_only.length;
-  const paidDiff = d.marg_to_end == null ? null : d.ours_to_end - d.marg_to_end;
+  // Marg's own figures adding up: opening + bills − notes − paid − other = should owe
+  const off = d.diff != null && Math.abs(d.diff) >= 1;
   return (
-    <div className={`${box} flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px]`}>
+    <div className={`${box} flex flex-wrap items-center gap-x-5 gap-y-2 text-[13px]`}>
       <span className="inline-flex items-center gap-1.5 font-semibold text-gray-900">
-        <BookOpen className="size-4 text-navy-700" /> Against Marg&apos;s ledger
-        {d.ledger?.live ? <LedgerSource ledger={d.ledger} className="font-normal" /> : <span className="font-normal text-gray-500">to {fmtDate(d.compare_to)}</span>}
+        <BookOpen className="size-4 text-navy-700" /> Marg ledger
+        <LedgerSource ledger={d.ledger} end={d.daybook_end} className="font-normal" />
       </span>
+      {d.expected != null && (
+        <span className="tabular-nums text-gray-600" title="Opening + bills − debit notes − payments − other entries, this year">
+          {inr(d.opening)} + bills {inr(d.bills_total)}{d.notes > 0.5 ? ` − notes ${inr(d.notes)}` : ""} − paid {inr(d.marg_paid)}
+          {Math.abs(d.marg_other) > 0.5 ? ` − other ${inr(d.marg_other)}` : ""} = <b className="text-gray-900">{inr(d.expected)}</b>
+        </span>
+      )}
       <span className="tabular-nums">
-        <span className="text-gray-500">We owe — Marg </span><Money v={d.marg_owed} className="font-medium text-gray-900" />
-        <span className="text-gray-500"> · register </span><Money v={d.ours_owed} className="font-medium text-gray-900" />
+        <span className="text-gray-500">Marg says we owe </span><Money v={d.marg_balance} className="font-semibold text-gray-900" />
       </span>
-      {Math.abs(diff) < 1 ? (
-        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 font-medium">Balances match</span>
+      {d.diff == null ? null : !off ? (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 font-medium">Matches</span>
       ) : (
         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200 font-medium tabular-nums">
-          {inr(Math.abs(diff))} {diff > 0 ? "more owed in the register" : "more owed in Marg"}
+          {inr(Math.abs(d.diff))} {d.diff > 0 ? "more" : "less"} than Marg&apos;s balance
         </span>
       )}
-      {paidDiff != null && (
-        <span className="tabular-nums text-gray-600" title="Payments this financial year, to the date Marg's ledger reaches">
-          Paid this year — Marg {inr(d.marg_to_end)} · register {inr(d.ours_to_end)}
-        </span>
-      )}
-      <span className="ml-auto flex items-center gap-3">
-        {issues > 0 && <span className="text-red-600 font-medium">{issues} payment{issues === 1 ? "" : "s"} to check</span>}
-        <Btn size="sm" onClick={() => onOpenAccount(k)}>Full check <ChevronRight className="size-4" /></Btn>
+      <span className="ml-auto">
+        <Btn size="sm" onClick={() => onOpenAccount(k)}>Details <ChevronRight className="size-4" /></Btn>
       </span>
     </div>
   );
