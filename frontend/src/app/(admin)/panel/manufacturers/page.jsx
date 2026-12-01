@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef } from "react";
 import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
+import { useAuth } from "@/context/AuthContext";
+import MargLedgerPanel, { OwedChip } from "@/components/admin/MargLedgerPanel";
 
 export default function ManufacturersPage() {
   const [manufacturers, setManufacturers] = useState([]);
@@ -14,6 +16,16 @@ export default function ManufacturersPage() {
   const [error, setError] = useState("");
   const [expandedId, setExpandedId] = useState(null);
   const formRef = useRef(null);
+  // admins also see each manufacturer's balance in Marg's live ledger
+  const { user } = useAuth();
+  const isAdmin = user?.role === "admin";
+  const [owed, setOwed] = useState({}); // manufacturer id → what we owe them in Marg (− an advance)
+  useEffect(() => {
+    if (!isAdmin) return;
+    apiFetch("/admin/cheques/ledger/balances")
+      .then((d) => setOwed(Object.fromEntries((d.balances || []).map((b) => [b.manufacturer_id, b.owed]))))
+      .catch(() => {});
+  }, [isAdmin]);
 
   const fetchData = () => {
     apiFetch("/admin/manufacturers")
@@ -194,6 +206,7 @@ export default function ManufacturersPage() {
                       </span>
                     )}
                   </span>
+                  {isAdmin && <OwedChip owed={owed[m.id]} />}
                 </button>
 
                 {isExpanded && (
@@ -206,6 +219,7 @@ export default function ManufacturersPage() {
                       <Field label="Address" value={m.address} />
                       <Field label="Notes" value={m.notes} full />
                     </div>
+                    {isAdmin && <MargLedgerPanel manufacturerId={m.id} />}
                     <div className="flex items-center gap-2 mt-4">
                       <button onClick={() => startEdit(m)}
                         className="px-3 py-1.5 text-xs font-medium text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">

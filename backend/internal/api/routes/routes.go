@@ -375,6 +375,8 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	admin.HandleFunc("/cheques/months", chequeHandlers.MonthsHandler(db)).Methods("GET")
 	admin.HandleFunc("/cheques/accounts", chequeHandlers.AccountsHandler(db)).Methods("GET")
 	admin.HandleFunc("/cheques/account", chequeHandlers.AccountHandler(db)).Methods("GET")
+	admin.HandleFunc("/cheques/ledger", chequeHandlers.ManufacturerLedgerHandler(db)).Methods("GET")
+	admin.HandleFunc("/cheques/ledger/balances", chequeHandlers.LedgerBalancesHandler(db)).Methods("GET")
 	admin.HandleFunc("/cheques/dues", chequeHandlers.DuesHandler(db)).Methods("GET")
 	// bank statements read each day from HDFC's statement emails
 	// AI calls: tokens, photo sizes, estimated cost (ai_usage)

@@ -4,10 +4,12 @@ package cheques
 // against it, what went out each month, and — supplier by supplier — whether
 // our register agrees with the supplier's ledger in Marg.
 //
-// Marg's side comes from the Day Book upload (v_marg_daybook_ledger): every
-// payment voucher to a supplier, whose narration carries the cheque number
-// ("Cheque No. : 1622 … Ag. 26/27/00090"). It is only as fresh as the last
-// upload, so comparisons stop at its last date (DaybookEnd). A supplier is
+// Marg's side is its ledger (v_marg_party_ledger): live from the Corporate EDE
+// sync for the current financial year (internal/margede/ledger.go), the Day
+// Book uploads before that. Each payment voucher to a supplier carries the
+// cheque number in its narration ("Cheque No. : 1622 … Ag. 26/27/00090").
+// While the live ledger is fresh, comparisons run to today and use Marg's
+// live balances; else they stop at the ledger's last date (LedgerEnd). A supplier is
 // the manufacturer its Marg party is linked to, or else the party itself —
 // keyed "m:<manufacturer id>" or "p:<party code>".
 
@@ -46,15 +48,39 @@ func CurrentFY() string {
 	return fmt.Sprintf("%d-%02d", y, (y+1)%100)
 }
 
-// DaybookEnd is the last date in the Day Book upload ("" when there is none).
-func DaybookEnd(ctx context.Context, db *pgxpool.Pool) string {
-	var d *string
-	_ = db.QueryRow(ctx, `SELECT to_char(MAX(voucher_date), 'YYYY-MM-DD') FROM marg_daybook_vouchers`).Scan(&d)
-	if d == nil {
-		return ""
-	}
-	return *d
+// LedgerState is how far Marg's ledger reaches: today while the live sync is
+// fresh (Live), else the last date it has ("" when there is none).
+type LedgerState struct {
+	End      string     `json:"end"`
+	Live     bool       `json:"live"`
+	SyncedAt *time.Time `json:"synced_at"`
 }
+
+// liveFresh: a live ledger synced this long ago still counts as today's.
+const liveFresh = 3 * time.Hour
+
+func GetLedgerState(ctx context.Context, db *pgxpool.Pool) LedgerState {
+	var s LedgerState
+	var liveEnd, bookEnd *string
+	_ = db.QueryRow(ctx, `
+		SELECT (SELECT MAX(synced_at) FROM marg_ede_party_balances),
+		       (SELECT to_char(MAX(line_date), 'YYYY-MM-DD') FROM marg_ede_account_lines),
+		       (SELECT to_char(MAX(voucher_date), 'YYYY-MM-DD') FROM marg_daybook_vouchers)`).Scan(&s.SyncedAt, &liveEnd, &bookEnd)
+	if liveEnd != nil && s.SyncedAt != nil && time.Since(*s.SyncedAt) < liveFresh {
+		s.Live = true
+		s.End = time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
+		return s
+	}
+	for _, e := range []*string{liveEnd, bookEnd} {
+		if e != nil && *e > s.End {
+			s.End = *e
+		}
+	}
+	return s
+}
+
+// LedgerEnd is the date comparisons with Marg's ledger run to ("" when there is none).
+func LedgerEnd(ctx context.Context, db *pgxpool.Pool) string { return GetLedgerState(ctx, db).End }
 
 // the supplier key of a bill (i: v_purchase_invoices, joined with invSupplierSQL)
 const billKeySQL = `COALESCE('m:' || m.id::text, 'p:' || i.party_code)`
@@ -95,7 +121,7 @@ func Months(ctx context.Context, db *pgxpool.Pool, fy string) ([]MonthRow, error
 	if err != nil {
 		return nil, err
 	}
-	end := DaybookEnd(ctx, db)
+	end := LedgerEnd(ctx, db)
 	rows, err := db.Query(ctx, `
 		WITH months AS (SELECT generate_series($1::date, $2::date, interval '1 month')::date AS m),
 		bills AS (
@@ -118,7 +144,7 @@ func Months(ctx context.Context, db *pgxpool.Pool, fy string) ([]MonthRow, error
 			GROUP BY 1),
 		marg AS (
 			SELECT date_trunc('month', l.voucher_date)::date AS m, COALESCE(SUM(l.debit), 0) AS paid
-			FROM v_marg_daybook_ledger l
+			FROM v_marg_party_ledger l
 			WHERE l.voucher_kind = 'payment' AND l.voucher_date BETWEEN $1::date AND $2::date AND `+supplierLedgerSQL+`
 			GROUP BY 1)
 		SELECT to_char(months.m, 'YYYY-MM'), COALESCE(b.n, 0), COALESCE(b.total, 0)::float8, COALESCE(b.notes, 0)::float8,
@@ -165,6 +191,7 @@ type SupplierAccount struct {
 	OursToEnd   float64  `json:"ours_to_end"`  // our payments up to the Day Book's last date
 	MargToEnd   *float64 `json:"marg_to_end"`  // Marg's payments to them up to then (nil: no ledger lines)
 	MargBills   *float64 `json:"marg_bills"`   // Marg's purchases from them up to then
+	MargBalance *float64 `json:"marg_balance"` // what Marg's live ledger says we owe them now (− an advance); nil without a live balance
 	BillsToEnd  float64  `json:"bills_to_end"` // our bills from them up to then
 }
 
@@ -179,7 +206,7 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 	if err != nil {
 		return nil, "", err
 	}
-	end := DaybookEnd(ctx, db)
+	end := LedgerEnd(ctx, db)
 	cmpTo := to
 	if end != "" && end < cmpTo {
 		cmpTo = end
@@ -211,6 +238,11 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 	var pays []payRow
 	var margs []margRow
 	var names []nameRow
+	type balRow struct {
+		k   string
+		owe float64
+	}
+	var bals []balRow
 	err = parallel(
 		func() error { // bills: the year's, and those up to the comparison date
 			rows, err := db.Query(ctx, `
@@ -266,7 +298,7 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 				SELECT `+ledgerKeySQL+` AS k,
 					COALESCE(SUM(l.debit) FILTER (WHERE l.voucher_kind = 'payment'), 0)::float8,
 					COALESCE(SUM(l.credit) FILTER (WHERE l.voucher_kind = 'purchase'), 0)::float8
-				FROM v_marg_daybook_ledger l
+				FROM v_marg_party_ledger l
 				WHERE l.voucher_date BETWEEN $1::date AND $2::date AND `+supplierLedgerSQL+`
 				  AND ($3 = '' OR `+ledgerKeySQL+` = $3)
 				GROUP BY 1`, from, cmpTo, only)
@@ -280,6 +312,25 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 					return err
 				}
 				margs = append(margs, r)
+			}
+			return rows.Err()
+		},
+		func() error { // Marg's live balances (− credit: what we owe)
+			rows, err := db.Query(ctx, `
+				SELECT `+ledgerKeySQL+` AS k, -SUM(l.balance)::float8
+				FROM marg_ede_party_balances l
+				WHERE $1 = '' OR `+ledgerKeySQL+` = $1
+				GROUP BY 1`, only)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var r balRow
+				if err := rows.Scan(&r.k, &r.owe); err != nil {
+					return err
+				}
+				bals = append(bals, r)
 			}
 			return rows.Err()
 		},
@@ -336,6 +387,12 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 		if a, ok := accts[r.k]; ok { // only suppliers with a bill or payment this year
 			p, b := r.paid, r.bought
 			a.MargToEnd, a.MargBills = &p, &b
+		}
+	}
+	for _, r := range bals {
+		if a, ok := accts[r.k]; ok {
+			v := r.owe
+			a.MargBalance = &v
 		}
 	}
 	for _, r := range names {
@@ -424,7 +481,8 @@ type MargPayment struct {
 // AccountDetail is one supplier's year in full.
 type AccountDetail struct {
 	SupplierAccount
-	DaybookEnd     string           `json:"daybook_end"`
+	DaybookEnd     string           `json:"daybook_end"` // the date Marg's ledger reaches (kept for the page)
+	Ledger         LedgerState      `json:"ledger"`
 	CompareTo      string           `json:"compare_to"`
 	BillsList      []AccountBill    `json:"bills_list"`
 	PaymentsList   []AccountPayment `json:"payments_list"`
@@ -461,6 +519,7 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 		return nil, ErrNotFound
 	}
 	from, to, _ := FYRange(fy)
+	d.Ledger = GetLedgerState(ctx, db)
 	d.DaybookEnd, d.CompareTo = end, to
 	if end != "" && end < to {
 		d.CompareTo = end
@@ -487,8 +546,12 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 						WHERE `+payKeySQL+` = $1 AND p.status NOT IN ('cancelled', 'queued') AND p.payment_date <= $2::date), 0)::float8`,
 				key, d.CompareTo).Scan(&d.OursOwed)
 		},
-		func() error { // …and by Marg: each of its accounts' running balance at their last line
+		func() error { // …and by Marg: its live balance, else the Day Book's running balance at its last line
 			if end == "" {
+				return nil
+			}
+			if d.Ledger.Live {
+				d.MargOwed = d.MargBalance
 				return nil
 			}
 			return db.QueryRow(ctx, `
@@ -531,7 +594,7 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 			}
 			rows, err := db.Query(ctx, `
 				SELECT to_char(l.voucher_date, 'YYYY-MM-DD'), l.voucher_kind, l.debit::float8, l.credit::float8, COALESCE(l.narration, '')
-				FROM v_marg_daybook_ledger l
+				FROM v_marg_party_ledger l
 				WHERE l.party_code = ANY($1) AND l.voucher_date BETWEEN $2::date AND $3::date
 				  AND l.voucher_kind IN ('payment', 'debit_note')
 				ORDER BY l.voucher_date, l.entry_id`, d.PartyCodes, from, d.CompareTo)

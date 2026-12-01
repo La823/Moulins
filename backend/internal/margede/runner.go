@@ -143,6 +143,12 @@ func finish(ctx context.Context, db *pgxpool.Pool, runID int, datetime string, f
 		res.Warning = joinWarnings(res.Warning,
 			fmt.Sprintf("%d lines skipped: their bill is neither in this pull nor stored", res.ItemsSkipped))
 	}
+	// the ledger and party balances from the same pull; a problem there is
+	// a warning, not a failed bills sync
+	lres, lerr := ApplyLedger(ctx, db, d, datetime == "")
+	if lerr != nil {
+		res.Warning = joinWarnings(res.Warning, "ledger not stored: "+lerr.Error())
+	}
 	_, err = db.Exec(context.Background(), `
 		UPDATE marg_ede_sync_runs
 		SET status='completed', finished_at=NOW(), marg_datetime=$2, marg_datastatus=$3,
@@ -150,16 +156,19 @@ func finish(ctx context.Context, db *pgxpool.Pool, runID int, datetime string, f
 		    items_new=$8, items_changed=$9, bills_deleted=$10, items_deleted=$11, warning=NULLIF($12,''),
 		    ledger_received=$13, ledger_new=$14, ledger_changed=$15, ledger_deleted=$16,
 		    products_received=$17, products_new=$18, products_changed=$19, products_deleted=$20,
-		    stock_received=$21, stock_new=$22, stock_changed=$23, stock_deleted=$24
+		    stock_received=$21, stock_new=$22, stock_changed=$23, stock_deleted=$24,
+		    accounts_received=$25, balances_received=$26
 		WHERE id=$1`,
 		runID, d.DateTime, d.Datastatus, res.BillsReceived, res.ItemsReceived, res.BillsNew, res.BillsChanged,
 		res.ItemsNew, res.ItemsChanged, res.BillsDeleted, res.ItemsDeleted, res.Warning,
 		res.LedgerReceived, res.LedgerNew, res.LedgerChanged, res.LedgerDeleted,
 		res.Products.Received, res.Products.New, res.Products.Changed, res.Products.Deleted,
-		res.Stock.Received, res.Stock.New, res.Stock.Changed, res.Stock.Deleted)
+		res.Stock.Received, res.Stock.New, res.Stock.Changed, res.Stock.Deleted,
+		lres.Lines, lres.Balances)
 	if err != nil {
 		log.Printf("marg ede sync run %d: could not record result: %v", runID, err)
 	}
+	log.Printf("marg ede sync run %d: ledger — %d lines, %d party balances", runID, lres.Lines, lres.Balances)
 	log.Printf("marg ede sync run %d complete — %d bills (%d new, %d changed, %d deleted), %d lines (%d new, %d changed, %d deleted), %d ledger accounts (%d new, %d changed, %d deleted), %d products (%d new, %d changed, %d deleted), %d stock batches (%d new, %d changed, %d deleted)",
 		runID, res.BillsReceived, res.BillsNew, res.BillsChanged, res.BillsDeleted,
 		res.ItemsReceived, res.ItemsNew, res.ItemsChanged, res.ItemsDeleted,

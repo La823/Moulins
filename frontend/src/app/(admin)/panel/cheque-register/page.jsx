@@ -40,7 +40,12 @@ export default function ChequeRegisterPage() {
   const [counter, setCounter] = useState(null); // the bill list's bank + next cheque no.
   const [counterEdit, setCounterEdit] = useState(null);
   const [stats, setStats] = useState(null);
-  const [account, setAccount] = useState({ n: 0, key: null }); // a supplier to open in Suppliers › Accounts
+  // a supplier to open in Suppliers › Accounts (also from a link: ?account=m:<id>)
+  const [account, setAccount] = useState(() => {
+    if (typeof window === "undefined") return { n: 0, key: null };
+    const k = new URLSearchParams(window.location.search).get("account");
+    return { n: 0, key: k && /^[mp]:/.test(k) ? k : null };
+  });
   const [toast, say] = useToast();
   const changed = useCallback(() => setRefresh((n) => n + 1), []);
   const close = useCallback(() => setEditing(null), []);

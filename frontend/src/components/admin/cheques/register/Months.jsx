@@ -2,7 +2,7 @@
 
 // The year month by month: bills (and debit notes) dated that month, how
 // much of them our payments cover, and what went out that month by cheque
-// date — cheques and transfers — beside what Marg's Day Book shows paid to
+// date — cheques and transfers — beside what Marg's ledger shows paid to
 // suppliers. A month opens its bills in the bill list. Post-dated cheques
 // show in the months they are dated.
 
@@ -10,7 +10,7 @@ import { useEffect, useState } from "react";
 import { BookOpen, CalendarRange, Receipt, Scale, TrendingUp } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
-import { Empty, InfoTip, Money, StatCard, cardCls, inputCls, thCls } from "@/components/admin/cheques/ui";
+import { Empty, InfoTip, LedgerSource, Money, StatCard, cardCls, inputCls, thCls } from "@/components/admin/cheques/ui";
 import { fmtDate, inrShort } from "@/lib/format";
 
 const monthName = (ym) => new Date(ym + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
@@ -73,19 +73,16 @@ export default function MonthsTab({ say, refresh, onMonth }) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center gap-3">
         <FYSelect value={fy} current={data.current_fy} onChange={setFy} />
-        {data.daybook_end && (
-          <span className="inline-flex items-center gap-1.5 text-[13px] text-gray-500">
-            <BookOpen className="size-4 text-gray-400" />
-            Marg&apos;s figures up to {fmtDate(data.daybook_end)} (the last Day Book upload)
-            <InfoTip>Marg&apos;s payments come from the Day Book exported from Marg. Upload a fresh export to compare later months.</InfoTip>
-          </span>
-        )}
+        <span className="inline-flex items-center gap-1.5">
+          <LedgerSource ledger={data.ledger} end={data.daybook_end} />
+          <InfoTip>Marg&apos;s payments to suppliers, from its ledger: live for this financial year (synced every 15 minutes), from the Day Book uploads for earlier years.</InfoTip>
+        </span>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <StatCard icon={Receipt} tone="gray" label="Bills this year" value={inrShort(sum("bills_total"))} sub={`${sum("bills")} bills · ${inrShort(sum("unpaid"))} still unpaid`} />
         <StatCard icon={TrendingUp} tone="indigo" label="Paid out this year" value={inrShort(sum("cheques_total") + sum("transfers"))} sub={`${sum("cheques")} cheques · ${inrShort(avgOut)} a month on average`} />
-        <StatCard icon={BookOpen} tone="sky" label="Marg shows paid" value={withMarg.length ? inrShort(margToEnd) : "—"} sub={data.daybook_end ? `to ${fmtDate(data.daybook_end)}` : "no Day Book upload"} />
+        <StatCard icon={BookOpen} tone="sky" label="Marg shows paid" value={withMarg.length ? inrShort(margToEnd) : "—"} sub={data.ledger?.live ? "this year, to today" : data.daybook_end ? `to ${fmtDate(data.daybook_end)}` : "no Marg ledger"} />
         <StatCard icon={Scale} tone={Math.abs(oursToEnd - margToEnd) < 1 ? "gray" : "amber"} label="Register vs Marg" value={withMarg.length ? inrShort(oursToEnd - margToEnd) : "—"}
           sub={!withMarg.length ? "" : Math.abs(oursToEnd - margToEnd) < 1 ? "they match" : oursToEnd < margToEnd ? "less in the register than in Marg" : "more in the register than in Marg"} />
       </div>
@@ -137,7 +134,7 @@ export default function MonthsTab({ say, refresh, onMonth }) {
                           {m.cheques} cheque{m.cheques === 1 ? "" : "s"}{m.transfers > 0.5 ? ` + ${inrShort(m.transfers)} transfers` : ""}
                         </div>
                       </td>
-                      <td className="px-4 py-3 text-right">{m.marg_paid == null ? <span className="text-[12px] text-gray-400">not uploaded</span> : <Money v={m.marg_paid} className="text-gray-700" />}</td>
+                      <td className="px-4 py-3 text-right">{m.marg_paid == null ? <span className="text-[12px] text-gray-400">not yet</span> : <Money v={m.marg_paid} className="text-gray-700" />}</td>
                       <td className="px-4 py-3 text-right whitespace-nowrap">
                         {diff == null ? <span className="text-gray-300">—</span>
                           : Math.abs(diff) < 1 ? <span className="text-emerald-700 text-[13px] font-medium">matches</span>

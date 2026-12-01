@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/lavanyaarora/server/internal/cheques"
 )
@@ -36,7 +37,8 @@ func MonthsHandler(db *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, "could not load the months", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]any{"fy": fy, "current_fy": cheques.CurrentFY(), "months": ms, "daybook_end": cheques.DaybookEnd(r.Context(), db)})
+		ls := cheques.GetLedgerState(r.Context(), db)
+		writeJSON(w, map[string]any{"fy": fy, "current_fy": cheques.CurrentFY(), "months": ms, "daybook_end": ls.End, "ledger": ls})
 	}
 }
 
@@ -55,7 +57,7 @@ func AccountsHandler(db *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, "could not load the suppliers", http.StatusInternalServerError)
 			return
 		}
-		writeJSON(w, map[string]any{"fy": fy, "current_fy": cheques.CurrentFY(), "accounts": list, "daybook_end": end})
+		writeJSON(w, map[string]any{"fy": fy, "current_fy": cheques.CurrentFY(), "accounts": list, "daybook_end": end, "ledger": cheques.GetLedgerState(r.Context(), db)})
 	}
 }
 
@@ -80,5 +82,39 @@ func AccountHandler(db *pgxpool.Pool) http.HandlerFunc {
 		default:
 			writeJSON(w, d)
 		}
+	}
+}
+
+// GET /admin/cheques/ledger/balances — every linked manufacturer's balance in
+// Marg's live ledger: [{manufacturer_id, owed}] (owed < 0: an advance).
+func LedgerBalancesHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		list, ls, err := cheques.LedgerBalances(r.Context(), db)
+		if err != nil {
+			log.Printf("ledger balances: %v", err)
+			http.Error(w, "could not load the balances", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"balances": list, "ledger": ls})
+	}
+}
+
+// GET /admin/cheques/ledger?manufacturer=<id> — that manufacturer's account
+// in Marg's live ledger: what we owe, the year's purchases and payments, and
+// the latest entries.
+func ManufacturerLedgerHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := uuid.Parse(r.URL.Query().Get("manufacturer"))
+		if err != nil {
+			http.Error(w, "which manufacturer?", http.StatusBadRequest)
+			return
+		}
+		a, err := cheques.ManufacturerLedger(r.Context(), db, id)
+		if err != nil {
+			log.Printf("manufacturer ledger %s: %v", id, err)
+			http.Error(w, "could not load the ledger", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, a)
 	}
 }

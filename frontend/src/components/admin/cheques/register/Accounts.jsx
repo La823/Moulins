@@ -2,7 +2,7 @@
 
 // Supplier by supplier: each supplier's bills for the year with the cheques
 // that pay them, and whether our payments agree with the supplier's ledger
-// in Marg (from the Day Book upload, so up to its last date). A supplier
+// in Marg (its live ledger for this year, the Day Book uploads before). A supplier
 // opens its own page: bills & cheques, and the cheque-by-cheque check
 // against Marg — matched, amount differs, not in Marg, in Marg but not in
 // the register.
@@ -14,12 +14,12 @@ import {
 import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
 import {
-  Btn, DueText, Empty, InfoTip, METHODS, Money, PAY_STATES, billPayState, SearchBox, Segmented, StatCard, StatusBadge, cardCls, thCls,
+  Btn, DueText, Empty, InfoTip, LedgerSource, METHODS, Money, PAY_STATES, billPayState, SearchBox, Segmented, StatCard, StatusBadge, cardCls, thCls,
 } from "@/components/admin/cheques/ui";
 import { fmtDate, fmtDateLong, inr, inrShort, today } from "@/lib/format";
 import { FYSelect } from "./Months";
 
-// how a supplier's payments compare with Marg, up to the last Day Book date
+// how a supplier's payments compare with Marg's ledger, to today (or its last date)
 function margCheck(a) {
   if (a.marg_to_end == null) return { tone: "none", label: "No Marg lines" };
   const d = a.ours_to_end - a.marg_to_end;
@@ -77,10 +77,10 @@ export default function AccountsView({ say, refresh, onOpen, initialOpen }) {
         <FYSelect value={fy} current={data.current_fy} onChange={setFy} />
         <Segmented size="sm" value={show} onChange={setShow}
           options={[["all", "All", all.length], ["off", "Differs from Marg", off.length, TriangleAlert], ["unpaid", "Has unpaid bills", owing.length]]} />
-        {data.daybook_end && (
+        {(data.daybook_end || data.ledger) && (
           <span className="ml-auto inline-flex items-center gap-1.5 text-[13px] text-gray-500">
-            <BookOpen className="size-4 text-gray-400" /> Checked against Marg to {fmtDate(data.daybook_end)}
-            <InfoTip align="right">Marg&apos;s ledger comes from the Day Book exported from Marg; payments after its last date can&apos;t be checked yet. Upload a fresh export to check later ones.</InfoTip>
+            <LedgerSource ledger={data.ledger} end={data.daybook_end} />
+            <InfoTip align="right">Each supplier&apos;s payments in the register checked against their ledger in Marg: live for this financial year (synced every 15 minutes), the Day Book uploads before.</InfoTip>
           </span>
         )}
       </div>
@@ -95,6 +95,7 @@ export default function AccountsView({ say, refresh, onOpen, initialOpen }) {
                 <th className={`${thCls} text-right`}>Bills</th>
                 <th className={`${thCls} text-right`}>Unpaid</th>
                 <th className={`${thCls} text-right`}>Paid</th>
+                <th className={`${thCls} text-right`}>Marg balance</th>
                 <th className={`${thCls} text-left`}>Against Marg</th>
                 <th className={`${thCls} text-left`}>Last paid</th>
               </tr>
@@ -115,6 +116,11 @@ export default function AccountsView({ say, refresh, onOpen, initialOpen }) {
                     <Money v={a.paid_total} className="text-gray-900" />
                     <div className="text-[12px] text-gray-500 tabular-nums">{a.payments} payment{a.payments === 1 ? "" : "s"}</div>
                   </td>
+                  <td className="px-4 py-3 text-right whitespace-nowrap" title="What Marg's ledger says we owe them now">
+                    {a.marg_balance == null ? <span className="text-gray-300">—</span>
+                      : <><Money v={Math.abs(a.marg_balance)} className={a.marg_balance < 0 ? "text-emerald-700" : "text-gray-900"} />
+                        {a.marg_balance < -0.5 && <div className="text-[12px] text-emerald-700">advance</div>}</>}
+                  </td>
                   <td className="px-4 py-3"><CheckBadge a={a} /></td>
                   <td className="px-4 py-3 whitespace-nowrap text-gray-600">{a.last_payment ? fmtDate(a.last_payment) : "—"}</td>
                 </tr>
@@ -130,10 +136,10 @@ export default function AccountsView({ say, refresh, onOpen, initialOpen }) {
 // ---- one supplier ----------------------------------------------------------------------
 
 const MATCH = {
-  not_in_marg: { label: "In the register, not in Marg", icon: CircleX, tone: "text-red-700 bg-red-50 ring-red-200", info: "Paid in the register by the last Day Book date, but no payment with this cheque number (or this amount, within a week) is in the supplier's Marg ledger." },
+  not_in_marg: { label: "In the register, not in Marg", icon: CircleX, tone: "text-red-700 bg-red-50 ring-red-200", info: "Paid in the register by the date Marg's ledger reaches, but no payment with this cheque number (or this amount, within a week) is in the supplier's Marg ledger." },
   amount_differs: { label: "Amount differs", icon: TriangleAlert, tone: "text-amber-800 bg-amber-50 ring-amber-200", info: "The same cheque is in Marg, for a different amount." },
   marg_only: { label: "In Marg, not in the register", icon: BookOpen, tone: "text-violet-700 bg-violet-50 ring-violet-200", info: "Marg has this payment to the supplier, but no payment in the register matches it. Record it in the register, or check it in Marg." },
-  after_upload: { label: "After the last Day Book upload", icon: Receipt, tone: "text-gray-600 bg-gray-100 ring-gray-200", info: "Dated after the last Day Book upload, so Marg's side isn't here yet." },
+  after_upload: { label: "After Marg's ledger", icon: Receipt, tone: "text-gray-600 bg-gray-100 ring-gray-200", info: "Dated after the date Marg's ledger reaches, so Marg's side isn't here yet (post-dated cheques, mostly)." },
   matched: { label: "Matched", icon: CircleCheck, tone: "text-emerald-700 bg-emerald-50 ring-emerald-200", info: "Same cheque number (or amount and date) and the same amount in Marg." },
 };
 
@@ -171,7 +177,7 @@ function AccountPage({ k, fy, say, refresh, onBack, onOpen }) {
         <StatCard icon={Wallet} tone="indigo" label="Paid" value={inrShort(d.paid_total)} sub={`${d.payments} payments`} />
         <StatCard icon={TriangleAlert} tone={d.unpaid > 0.5 ? "amber" : "gray"} label="Unpaid" value={inrShort(d.unpaid)} sub="bills not yet covered" />
         <StatCard icon={Scale} tone={problems ? "red" : "gray"} label="Against Marg" value={d.marg_to_end == null ? "—" : problems ? `${problems} to check` : "All match"}
-          sub={d.daybook_end ? `to ${fmtDate(d.compare_to)}` : "no Day Book upload"} onClick={() => setView("marg")} active={view === "marg"} />
+          sub={d.ledger?.live ? "live, to today" : d.daybook_end ? `to ${fmtDate(d.compare_to)}` : "no Marg ledger"} onClick={() => setView("marg")} active={view === "marg"} />
       </div>
 
       <Segmented value={view} onChange={setView} options={[["bills", "Bills & cheques", d.bills_list.length, Receipt], ["marg", "Check against Marg", problems || null, Scale]]} />
@@ -240,7 +246,7 @@ function BillsAndCheques({ d, onOpen }) {
 }
 
 function MargCheck({ d, groups, onOpen }) {
-  if (!d.daybook_end) return <div className={cardCls}><Empty icon={BookOpen} title="No Day Book upload yet">Upload the Day Book exported from Marg to check payments against it.</Empty></div>;
+  if (!d.daybook_end) return <div className={cardCls}><Empty icon={BookOpen} title="No Marg ledger yet">The Marg sync hasn&apos;t brought the ledger in yet.</Empty></div>;
   const oursNotes = d.notes_to_end, margNotes = d.marg_notes_to_end;
   const rows = [
     ["Bills", d.bills_to_end, d.marg_bills],
@@ -253,7 +259,8 @@ function MargCheck({ d, groups, onOpen }) {
         <div className="px-4 py-3 border-b border-gray-100 flex items-center gap-2">
           <Scale className="size-4 text-gray-400" />
           <span className="text-[15px] font-semibold text-gray-900">Register and Marg, 1 Apr to {fmtDate(d.compare_to)}</span>
-          <InfoTip>From the start of the year to the last Day Book upload ({fmtDate(d.daybook_end)}). Bills come from Marg either way; payments are what each side recorded.</InfoTip>
+          <LedgerSource ledger={d.ledger} end={d.daybook_end} className="ml-2" />
+          <InfoTip>From the start of the year to {d.ledger?.live ? "today" : fmtDate(d.daybook_end)}. Bills come from Marg either way; payments are what each side recorded. The balances are all-time: what we owe them now.</InfoTip>
         </div>
         <table className="w-full">
           <thead className="bg-gray-50/80 border-b border-gray-100">

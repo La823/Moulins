@@ -18,7 +18,7 @@ import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
 import { PAY_KEY, isNote, outstanding } from "@/components/admin/cheques/InvoicePicker";
 import {
-  Btn, Chip, DateField, DateRangeButton, DueText, PAY_STATES, PayStateBadge, billPayState, Empty, InfoTip, METHODS, Money, Popover, SearchBox, Segmented, StatusBadge,
+  Btn, Chip, DateField, DateRangeButton, DueText, LedgerSource, PAY_STATES, PayStateBadge, billPayState, Empty, InfoTip, METHODS, Money, Popover, SearchBox, Segmented, StatusBadge,
   cardCls, inputCls, smallInputCls, thCls,
 } from "@/components/admin/cheques/ui";
 import { addDays, fmtDate, fmtDateLong, inr, today } from "@/lib/chequeFormat";
@@ -922,7 +922,7 @@ function PaidBy({ b, say, changed }) {
 const supplierKey = (s) => (s.manufacturer_id ? "m:" + s.manufacturer_id : "p:" + ((s.invoices[0] || s.notes[0])?.party_code || ""));
 
 // Inside an opened supplier: what we owe them by Marg's ledger and by the
-// register (all time, to the last Day Book upload), the year's payments both
+// register (all time, to today from Marg's live ledger), the year's payments both
 // ways, how many payments need checking, and the way to the full check.
 function LedgerStrip({ k, onOpenAccount }) {
   const [d, setD] = useState(null);
@@ -948,7 +948,7 @@ function LedgerStrip({ k, onOpenAccount }) {
       </div>
     );
   if (d.marg_owed == null)
-    return <div className={`${box} text-[13px] text-gray-500 flex items-center gap-2`}><BookOpen className="size-4 text-gray-400" /> No lines for them in Marg&apos;s Day Book yet.</div>;
+    return <div className={`${box} text-[13px] text-gray-500 flex items-center gap-2`}><BookOpen className="size-4 text-gray-400" /> No lines for them in Marg&apos;s ledger yet.</div>;
 
   const diff = d.ours_owed - d.marg_owed;
   const issues = d.payments_list.filter((p) => p.match === "not_in_marg" || p.match === "amount_differs").length + d.marg_only.length;
@@ -957,7 +957,7 @@ function LedgerStrip({ k, onOpenAccount }) {
     <div className={`${box} flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px]`}>
       <span className="inline-flex items-center gap-1.5 font-semibold text-gray-900">
         <BookOpen className="size-4 text-navy-700" /> Against Marg&apos;s ledger
-        <span className="font-normal text-gray-500">to {fmtDate(d.compare_to)}</span>
+        {d.ledger?.live ? <LedgerSource ledger={d.ledger} className="font-normal" /> : <span className="font-normal text-gray-500">to {fmtDate(d.compare_to)}</span>}
       </span>
       <span className="tabular-nums">
         <span className="text-gray-500">We owe — Marg </span><Money v={d.marg_owed} className="font-medium text-gray-900" />
@@ -971,7 +971,7 @@ function LedgerStrip({ k, onOpenAccount }) {
         </span>
       )}
       {paidDiff != null && (
-        <span className="tabular-nums text-gray-600" title="Payments this financial year, to the last Day Book upload">
+        <span className="tabular-nums text-gray-600" title="Payments this financial year, to the date Marg's ledger reaches">
           Paid this year — Marg {inr(d.marg_to_end)} · register {inr(d.ours_to_end)}
         </span>
       )}

@@ -75,3 +75,22 @@ export function PayStateBadge({ state }) {
     </span>
   );
 }
+
+// Where Marg's side of a comparison comes from: its live ledger (synced
+// every 15 minutes), or — when that isn't fresh — the last Day Book upload.
+export function LedgerSource({ ledger, end, className = "" }) {
+  if (ledger?.live)
+    return (
+      <span className={`inline-flex items-center gap-1.5 text-[13px] text-emerald-700 ${className}`} title="Marg's ledger, synced every 15 minutes">
+        <span className="relative flex size-2"><span className="absolute inline-flex size-full rounded-full bg-emerald-400 opacity-60 animate-ping" /><span className="relative inline-flex size-2 rounded-full bg-emerald-500" /></span>
+        Live from Marg{ledger.synced_at ? ` · synced ${new Date(ledger.synced_at).toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}` : ""}
+      </span>
+    );
+  const to = end || ledger?.end;
+  return (
+    <span className={`inline-flex items-center gap-1.5 text-[13px] text-gray-500 ${className}`}>
+      <span className="size-2 rounded-full bg-gray-300" />
+      {to ? `Marg's figures to ${new Date(to + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })}` : "No Marg ledger yet"}
+    </span>
+  );
+}

@@ -169,6 +169,27 @@ type StockRow struct {
 	AddField string  `json:"AddField"`
 }
 
+// AccountRow is one line of a Marg voucher in the ledger (APIType 1):
+// Code is the account, Code1 the other side; Amount + debit, − credit.
+type AccountRow struct {
+	ID      int64   `json:"ID"`
+	Voucher float64 `json:"Voucher"`
+	Date    string  `json:"Date"`
+	Code    string  `json:"Code"`
+	Code1   string  `json:"Code1"`
+	GCode   string  `json:"GCode"`
+	Amount  float64 `json:"Amount"`
+	Book    string  `json:"Book"`
+	Remark  string  `json:"Remark"`
+}
+
+// PartyBalanceRow is a party's balance in Marg now, and its opening for the year.
+type PartyBalanceRow struct {
+	CID     string  `json:"CID"`
+	Opening float64 `json:"Opening"`
+	Balance float64 `json:"Balance"`
+}
+
 // SaleTypeRow is one entry of Marg's code lists (HSN, company, form, ...).
 type SaleTypeRow struct {
 	SGCode string `json:"SGCode"`
@@ -178,16 +199,19 @@ type SaleTypeRow struct {
 
 // Details is the part of the response this package uses.
 type Details struct {
-	Bills      []BillRow     `json:"MDis"`
-	Lines      []LineRow     `json:"Dis"`
-	Products   []ProductRow  `json:"Product"`
-	Parties    []PartyRow    `json:"Party"`
-	Stock      []StockRow    `json:"Stock"`
-	SaleTypes  []SaleTypeRow `json:"SaleType"`
-	Index      string        `json:"Index"`
-	Datastatus string        `json:"Datastatus"`
-	Status     string        `json:"Status"`
-	DateTime   string        `json:"DateTime"`
+	Bills     []BillRow     `json:"MDis"`
+	Lines     []LineRow     `json:"Dis"`
+	Products  []ProductRow  `json:"Product"`
+	Parties   []PartyRow    `json:"Party"`
+	Stock     []StockRow    `json:"Stock"`
+	SaleTypes []SaleTypeRow `json:"SaleType"`
+	// with APIType 1: the ledger and each party's balance
+	Accounts      []AccountRow      `json:"Account"`
+	PartyBalances []PartyBalanceRow `json:"PBal"`
+	Index         string            `json:"Index"`
+	Datastatus    string            `json:"Datastatus"`
+	Status        string            `json:"Status"`
+	DateTime      string            `json:"DateTime"`
 }
 
 type response struct {
@@ -205,8 +229,10 @@ func ParseJSON(b []byte) (Details, error) {
 	return r.Details, nil
 }
 
-// Fetch pulls bills. datetime "" = full pull (the whole current financial
-// year); otherwise only what Marg recorded as changed since then (IST).
+// Fetch pulls bills — and, with APIType 1, the ledger and party balances
+// too (internal/margede/ledger.go). datetime "" = full pull (the whole
+// current financial year); otherwise only what Marg recorded as changed
+// since then (IST).
 func Fetch(creds Credentials, datetime string) (Details, error) {
 	var all Details
 	index := "0"
@@ -217,7 +243,7 @@ func Fetch(creds Credentials, datetime string) (Details, error) {
 			MargKey:     creds.MargKey,
 			Index:       index,
 			CompanyID:   creds.CompanyID,
-			APIType:     "2",
+			APIType:     "1", // bills and the ledger (2 is bills alone)
 		}, creds.DecryptionKey)
 		if err != nil {
 			return Details{}, err
@@ -235,6 +261,8 @@ func Fetch(creds Credentials, datetime string) (Details, error) {
 		all.Parties = append(all.Parties, d.Parties...)
 		all.Stock = append(all.Stock, d.Stock...)
 		all.SaleTypes = append(all.SaleTypes, d.SaleTypes...)
+		all.Accounts = append(all.Accounts, d.Accounts...)
+		all.PartyBalances = append(all.PartyBalances, d.PartyBalances...)
 		all.Index, all.Datastatus, all.Status, all.DateTime = d.Index, d.Datastatus, d.Status, d.DateTime
 
 		if strings.EqualFold(d.Datastatus, "Completed") || d.Index == "" || d.Index == index {
