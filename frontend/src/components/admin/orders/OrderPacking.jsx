@@ -99,7 +99,7 @@ export default function OrderPacking({ orderId, status, isAdmin, canEdit, onChan
   };
 
   return (
-    <div className="bg-white rounded-xl border border-gray-200 p-5">
+    <div className="bg-white rounded-2xl border border-stone-200 shadow-[0_1px_3px_rgba(60,45,20,0.06)] p-5">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <h3 className="text-sm font-semibold text-gray-800">Packing</h3>

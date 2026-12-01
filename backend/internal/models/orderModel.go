@@ -278,9 +278,22 @@ func GetOrdersByUser(ctx context.Context, db *pgxpool.Pool, ownerID uuid.UUID) (
 
 type OrderFilters struct {
 	Status string
-	Search string
+	Search string // partner name or phone, Marg order no., or the start of the order id
 	Sort   string // "newest" or "oldest"
+	From   string // YYYY-MM-DD: placed on or after (India time)
+	To     string // YYYY-MM-DD: placed on or before (India time)
+	Flag   string // "rates_missing": an open order with a line without a rate; "not_in_marg": confirmed…packed, not sent to Marg
 }
+
+// notInMargSQL: an order Marg should have (the server sends confirmed, sent
+// to packing and packed orders) but doesn't yet.
+const notInMargSQL = `o.marg_order_no IS NULL AND o.status IN ('confirmed', 'packing', 'packed')`
+
+// openOrderSQL: an order still being worked on.
+const openOrderSQL = `o.status NOT IN ('delivered', 'cancelled', 'refunded')`
+
+// ratesMissingSQL: an order with a line still without a rate.
+const ratesMissingSQL = `EXISTS (SELECT 1 FROM order_items x WHERE x.order_id = o.id AND x.rate IS NULL)`
 
 func GetAllOrders(ctx context.Context, db *pgxpool.Pool, limit, offset int, filters OrderFilters) ([]Order, int, error) {
 	where := ""
@@ -293,9 +306,25 @@ func GetAllOrders(ctx context.Context, db *pgxpool.Pool, limit, offset int, filt
 		argIdx++
 	}
 	if filters.Search != "" {
-		where += fmt.Sprintf(" AND (u.username ILIKE $%d OR u.phone_number ILIKE $%d)", argIdx, argIdx)
-		args = append(args, "%"+filters.Search+"%")
+		where += fmt.Sprintf(" AND (u.username ILIKE $%d OR u.phone_number ILIKE $%d OR o.marg_order_no ILIKE $%d OR o.id::text ILIKE $%d)", argIdx, argIdx, argIdx, argIdx+1)
+		args = append(args, "%"+filters.Search+"%", strings.ToLower(strings.TrimSpace(filters.Search))+"%")
+		argIdx += 2
+	}
+	if filters.From != "" {
+		where += fmt.Sprintf(" AND (o.created_at AT TIME ZONE 'Asia/Kolkata')::date >= $%d::date", argIdx)
+		args = append(args, filters.From)
 		argIdx++
+	}
+	if filters.To != "" {
+		where += fmt.Sprintf(" AND (o.created_at AT TIME ZONE 'Asia/Kolkata')::date <= $%d::date", argIdx)
+		args = append(args, filters.To)
+		argIdx++
+	}
+	switch filters.Flag {
+	case "rates_missing":
+		where += " AND " + openOrderSQL + " AND " + ratesMissingSQL
+	case "not_in_marg":
+		where += " AND " + notInMargSQL
 	}
 
 	// Count query
@@ -317,7 +346,7 @@ func GetAllOrders(ctx context.Context, db *pgxpool.Pool, limit, offset int, filt
 			COUNT(oi.id) AS item_count,
 			COUNT(oi.rate) AS priced_count,
 			SUM(oi.line_total)::float8 AS items_total,
-			o.freight::float8,
+			o.freight::float8, o.marg_order_no, o.marg_changed_at,
 			CASE WHEN ce.actor_id IS NOT NULL AND ce.actor_id <> o.user_id THEN 'staff'
 			     WHEN u.role = 'team_member' THEN 'team'
 			     ELSE 'self' END AS placed_by,
@@ -352,7 +381,7 @@ func GetAllOrders(ctx context.Context, db *pgxpool.Pool, limit, offset int, filt
 		var o Order
 		var priced int
 		if err := rows.Scan(&o.ID, &o.UserID, &o.Status, &o.Notes, &o.TransportMode, &o.CreatedAt, &o.UpdatedAt,
-			&o.UserName, &o.UserPhone, &o.ItemCount, &priced, &o.ItemsTotal, &o.Freight, &o.PlacedBy, &o.PlacedByName); err != nil {
+			&o.UserName, &o.UserPhone, &o.ItemCount, &priced, &o.ItemsTotal, &o.Freight, &o.MargOrderNo, &o.MargChangedAt, &o.PlacedBy, &o.PlacedByName); err != nil {
 			return nil, 0, err
 		}
 		o.PricedCount = &priced
@@ -370,6 +399,48 @@ func GetAllOrders(ctx context.Context, db *pgxpool.Pool, limit, offset int, filt
 		orders = append(orders, o)
 	}
 	return orders, total, rows.Err()
+}
+
+// OrdersSummary is the admin order list's header: how many orders are in
+// each status, and the ones needing attention.
+type OrdersSummary struct {
+	StatusCounts map[string]int `json:"status_counts"`
+	Total        int            `json:"total"`
+	RatesMissing int            `json:"rates_missing"` // open orders (not delivered, cancelled or refunded) with a line without a rate
+	NotInMarg    int            `json:"not_in_marg"`
+	TodayCount   int            `json:"today_count"` // placed today (India time)
+	TodayTotal   float64        `json:"today_total"` // their priced lines + freight
+}
+
+func GetOrdersSummary(ctx context.Context, db *pgxpool.Pool) (OrdersSummary, error) {
+	s := OrdersSummary{StatusCounts: map[string]int{}}
+	rows, err := db.Query(ctx, `SELECT status, COUNT(*) FROM orders GROUP BY status`)
+	if err != nil {
+		return s, err
+	}
+	for rows.Next() {
+		var st string
+		var n int
+		if err := rows.Scan(&st, &n); err != nil {
+			rows.Close()
+			return s, err
+		}
+		s.StatusCounts[st] = n
+		s.Total += n
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return s, err
+	}
+	err = db.QueryRow(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE `+openOrderSQL+` AND `+ratesMissingSQL+`),
+			COUNT(*) FILTER (WHERE `+notInMargSQL+`),
+			COUNT(*) FILTER (WHERE (o.created_at AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date),
+			COALESCE(SUM(CASE WHEN (o.created_at AT TIME ZONE 'Asia/Kolkata')::date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date
+			    THEN COALESCE((SELECT SUM(line_total) FROM order_items i WHERE i.order_id = o.id), 0) + COALESCE(o.freight, 0) END), 0)::float8
+		FROM orders o`).Scan(&s.RatesMissing, &s.NotInMarg, &s.TodayCount, &s.TodayTotal)
+	return s, err
 }
 
 func GetOrderByID(ctx context.Context, db *pgxpool.Pool, orderID uuid.UUID) (*Order, error) {

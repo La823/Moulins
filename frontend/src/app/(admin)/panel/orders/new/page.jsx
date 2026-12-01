@@ -2,7 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { ArrowLeft, Check, CircleAlert, FilePen, Plus, Send, ShoppingCart, Trash2, UserRound, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import PageHeader, { bandGhostBtn } from "@/components/admin/ui/PageHeader";
+import { Btn, IconBtn, cardCls, inputCls } from "@/components/admin/ui/kit";
 import { playSound } from "@/lib/sounds";
 import { useRateHistory, RateHint } from "@/components/admin/MargRateHistory";
 import ProductPicker, { entryBoxOpen, fmtExpiry, fmtStock, money, parseRate, snapNearest, usePastRatesDrawer } from "@/components/admin/orders/ProductPicker";
@@ -327,45 +331,60 @@ export default function NewOrderForStaffPage() {
   const unpriced = items.filter((i) => parseRate(i.rate) == null).length;
 
   return (
-    <div className={`p-6 ${salesOpen ? "lg:pr-[476px]" : ""}`}>
-      <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold text-gray-900">Create Order on Behalf of a Customer</h2>
-          <p className="text-sm text-gray-500">Pick a customer, add products, and place the order for them. Unfinished orders save themselves.</p>
-        </div>
-        <div className="flex items-center gap-3 text-xs">
-          {draftStatus?.saving && <span className="text-gray-400">Saving draft…</span>}
-          {draftStatus?.at && <span className="text-gray-500">Draft saved {draftStatus.at.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" })}</span>}
-          {draftStatus?.error && <span className="text-red-600">{draftStatus.error}</span>}
-          {(draftId || items.length > 0 || selectedCustomer) && (
-            <button onClick={newOrder} className="px-3 py-1.5 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">
-              + New order
+    <div className={salesOpen ? "lg:pr-[476px]" : ""}>
+      <PageHeader
+        icon={ShoppingCart}
+        above={<Link href="/panel/orders" className="inline-flex items-center gap-1 text-[13px] text-white/60 hover:text-white"><ArrowLeft className="size-3.5" /> All orders</Link>}
+        title="Create an order"
+        subtitle="For a customer: pick them, add products, and place the order. Unfinished orders save themselves."
+        actions={
+          <>
+            {/* the draft's saving state */}
+            {draftStatus?.saving && <span className="text-[13px] text-white/60">Saving draft…</span>}
+            {!draftStatus?.saving && draftStatus?.at && (
+              <span className="inline-flex items-center gap-1 text-[13px] text-white/70">
+                <Check className="size-3.5 text-emerald-300" strokeWidth={3} /> Draft saved {draftStatus.at.toLocaleTimeString("en-IN", { hour: "numeric", minute: "2-digit" })}
+              </span>
+            )}
+            {draftStatus?.error && <span className="text-[13px] text-red-300">{draftStatus.error}</span>}
+            <button type="button" onClick={() => router.push("/panel/orders/drafts")} className={bandGhostBtn(false)}>
+              <FilePen className="size-4" /> Unfinished
             </button>
-          )}
-        </div>
-      </div>
+            {(draftId || items.length > 0 || selectedCustomer) && (
+              <button type="button" onClick={newOrder} className={bandGhostBtn(false)}>
+                <Plus className="size-4" /> New order
+              </button>
+            )}
+          </>
+        }
+      />
 
       <DraftsPanel drafts={drafts.list.filter((d) => d.id !== draftId)} now={drafts.at} onOpen={openDraft} onDiscard={discardDraft} />
 
-      {error && <p className="text-sm text-red-600 mb-4">{error}</p>}
+      {error && (
+        <p className="mb-4 flex items-start gap-2 px-4 py-3 rounded-xl bg-red-50 ring-1 ring-inset ring-red-200 text-[14px] text-red-700">
+          <CircleAlert className="size-4 mt-0.5 shrink-0" /> {error}
+        </p>
+      )}
 
-      <div className="bg-white border border-gray-200 rounded-xl p-4 mb-4 max-w-3xl">
-        <label className="block text-xs font-medium text-gray-500 mb-1.5">Customer</label>
+      <div className={`${cardCls} p-4 mb-4 max-w-3xl`}>
+        <label className="block text-[13px] font-medium text-gray-700 mb-1.5">Customer</label>
         {selectedCustomer ? (
-          <div className="flex items-center justify-between bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
-            <div className="text-sm text-gray-800">
-              <span className="font-medium">{selectedCustomer.username || "Unnamed"}</span>{" "}
-              <span className="text-gray-500">{selectedCustomer.phone_number}</span>
+          <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-lg px-3 py-2">
+            <span className="size-8 rounded-lg bg-white ring-1 ring-gray-200 flex items-center justify-center shrink-0"><UserRound className="size-4 text-gray-500" /></span>
+            <div className="flex-1 min-w-0 text-[14px] text-gray-800">
+              <span className="font-semibold">{selectedCustomer.username || "Unnamed"}</span>{" "}
+              <span className="text-gray-500 tabular-nums">{selectedCustomer.phone_number}</span>
             </div>
-            <button
+            <Btn
+              size="sm" variant="ghost"
               onClick={() => {
                 setSelectedCustomer(null);
                 setTimeout(() => customerInputRef.current?.focus(), 0);
               }}
-              className="text-xs text-gray-500 hover:text-gray-800"
             >
               Change
-            </button>
+            </Btn>
           </div>
         ) : (
           <div className="relative" ref={customerBoxRef}>
@@ -395,19 +414,19 @@ export default function NewOrderForStaffPage() {
                 }
               }}
               placeholder="Search by name or phone number… (↑↓ to choose, Enter to pick)"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-gray-400"
+              className={inputCls}
             />
             {showCustomerResults && customerResults.length > 0 && (
-              <ul className="absolute z-10 mt-1 w-full max-h-64 overflow-y-auto bg-white border border-gray-200 rounded-lg shadow-lg text-sm">
+              <ul className="absolute z-10 mt-1 w-full max-h-64 overflow-y-auto bg-white border border-gray-200 rounded-xl shadow-xl text-[14px]">
                 {customerResults.map((c, i) => (
                   <li
                     key={c.id}
                     onMouseDown={() => pickCustomer(c)}
                     onMouseEnter={() => setCustomerActive(i)}
-                    className={`px-3 py-2 cursor-pointer text-gray-800 flex items-center justify-between ${i === customerActive ? "bg-gray-100" : ""}`}
+                    className={`px-3 py-2 cursor-pointer text-gray-800 flex items-center justify-between ${i === customerActive ? "bg-navy-50" : ""}`}
                   >
                     <span>{c.username || "Unnamed"}</span>
-                    <span className="text-gray-400 text-xs">{c.phone_number}</span>
+                    <span className="text-gray-500 text-[12px] tabular-nums">{c.phone_number}</span>
                   </li>
                 ))}
               </ul>
@@ -419,8 +438,12 @@ export default function NewOrderForStaffPage() {
       {/* Catalog on the left, cart on the right. The cart is second in the
           DOM via `order`, so when this stacks below lg it lands below. */}
       <div className="grid grid-cols-1 lg:grid-cols-[1fr_340px] gap-4 mb-4 items-start">
-        <div className="order-2 bg-white border border-gray-200 rounded-xl p-4 lg:sticky lg:top-4">
-          <label className="block text-xs font-medium text-gray-500 mb-2">Order items{items.length > 0 ? ` (${items.length})` : ""}</label>
+        <div className={`order-2 ${cardCls} p-4 lg:sticky lg:top-4`}>
+          <div className="flex items-center gap-2 mb-3">
+            <ShoppingCart className="size-4 text-gray-400" />
+            <span className="text-[15px] font-semibold text-gray-900">Order</span>
+            {items.length > 0 && <span className="text-[13px] text-gray-500 tabular-nums">{items.length} item{items.length === 1 ? "" : "s"}</span>}
+          </div>
           {items.length > 0 ? (
             <>
               <div className="space-y-2 lg:max-h-[55vh] lg:overflow-y-auto">
@@ -436,14 +459,12 @@ export default function NewOrderForStaffPage() {
                       }}
                       title={selectedCustomer ? "Click to see its sale history with this customer" : undefined}
                       className={`border rounded-lg px-2.5 py-2 ${selectedCustomer ? "cursor-pointer" : ""} ${
-                        salesOpen && focusLine?.product_id === i.product_id ? "border-blue-400 ring-1 ring-blue-200" : "border-gray-200"
+                        salesOpen && focusLine?.product_id === i.product_id ? "border-navy-700 ring-1 ring-navy-100" : "border-gray-200"
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <span className="text-xs text-gray-800 leading-tight line-clamp-2">{i.product_name}</span>
-                        <button onClick={() => removeItem(i.product_id)} className="text-gray-400 hover:text-red-600 text-xs flex-shrink-0 leading-none mt-0.5">
-                          ✕
-                        </button>
+                        <span className="text-[13px] font-medium text-gray-900 leading-snug line-clamp-2">{i.product_name}</span>
+                        <IconBtn icon={X} tone="red" label="Remove from the order" onClick={() => removeItem(i.product_id)} className="-mt-1 -mr-1 size-7" />
                       </div>
                       <div className="mt-1.5 grid grid-cols-[1fr_auto_1fr] items-center gap-1.5">
                         <input
@@ -455,27 +476,27 @@ export default function NewOrderForStaffPage() {
                           onChange={(e) => setItems((prev) => prev.map((x) => (x.product_id === i.product_id ? { ...x, quantity: e.target.value } : x)))}
                           onBlur={() => setItems((prev) => prev.map((x) => (x.product_id === i.product_id ? { ...x, quantity: snapNearest(x.quantity, x.step || 1) } : x)))}
                           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-                          className="w-full px-2 py-1 border border-gray-300 rounded-md text-xs focus:outline-none focus:ring-1 focus:ring-gray-400"
+                          className="w-full px-2 py-1.5 border border-gray-300 rounded-md text-[13px] tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-500"
                         />
-                        <span className="text-xs text-gray-400">× ₹</span>
+                        <span className="text-[12px] text-gray-400">× ₹</span>
                         <input
                           inputMode="decimal"
                           value={i.rate ?? ""}
                           placeholder="rate"
                           onChange={(e) => setItems((prev) => prev.map((x) => (x.product_id === i.product_id ? { ...x, rate: e.target.value } : x)))}
                           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
-                          className="w-full px-2 py-1 border border-gray-300 rounded-md text-xs focus:outline-none focus:ring-1 focus:ring-gray-400"
+                          className="w-full px-2 py-1.5 border border-gray-300 rounded-md text-[13px] tabular-nums focus:outline-none focus:ring-2 focus:ring-indigo-100 focus:border-indigo-500"
                         />
                       </div>
                       {i.batch && (
-                        <div className="mt-1 text-[11px] text-gray-500 tabular-nums">
+                        <div className="mt-1 text-[12px] text-gray-500 tabular-nums">
                           Batch {i.batch.curbatch || "—"}
                           {fmtExpiry(i.batch.exp) ? ` · exp ${fmtExpiry(i.batch.exp)}` : ""} · stock {fmtStock(i.batch.stock)}
                         </div>
                       )}
                       <div className="mt-1 flex items-center justify-between gap-2">
                         {selectedCustomer ? <RateHint history={rateHistory?.products?.[i.product_id]} data={rateHistory} /> : <span />}
-                        <span className={`text-xs tabular-nums ${r == null ? "text-amber-700" : "text-gray-700"}`}>
+                        <span className={`text-[13px] font-medium tabular-nums ${r == null ? "text-amber-700" : "text-gray-900"}`}>
                           {r == null ? "no rate" : money(r * (Number(i.quantity) || 0))}
                         </span>
                       </div>
@@ -483,17 +504,22 @@ export default function NewOrderForStaffPage() {
                   );
                 })}
               </div>
-              <div className="mt-3 pt-2 border-t border-gray-100 flex justify-between text-sm">
-                <span className="text-gray-500">Total{unpriced ? ` (${unpriced} without a rate)` : ""}</span>
-                <span className="font-semibold text-gray-900 tabular-nums">{money(cartTotal)}</span>
+              <div className="mt-3 pt-3 border-t border-gray-100 flex items-baseline justify-between">
+                <span className="text-[13px] text-gray-500">
+                  Total{unpriced ? <span className="text-amber-700"> · {unpriced} without a rate</span> : ""}
+                </span>
+                <span className="text-[17px] font-semibold text-gray-900 tabular-nums">{money(cartTotal)}</span>
               </div>
+              <Btn variant="primary" icon={Send} busy={submitting} onClick={handleSubmit} className="w-full mt-3" title="Ctrl+Enter">
+                {submitting ? "Placing order…" : "Place order"}
+              </Btn>
             </>
           ) : (
-            <p className="text-xs text-gray-400">Select a product and press Enter to add it.</p>
+            <p className="text-[13px] text-gray-500 py-6 text-center">Select a product and press Enter to add it.</p>
           )}
         </div>
 
-        <div className="order-1 bg-white border border-gray-200 rounded-xl p-4">
+        <div className={`order-1 ${cardCls} p-4`}>
           <ProductPicker
             customer={selectedCustomer}
             lines={items}
@@ -509,9 +535,9 @@ export default function NewOrderForStaffPage() {
         </div>
       </div>
 
-      <div className="bg-white border border-gray-200 rounded-xl p-4 mb-4 space-y-3 max-w-3xl">
+      <div className={`${cardCls} p-4 mb-4 space-y-3 max-w-3xl`}>
         <div>
-          <label className="block text-xs font-medium text-gray-500 mb-1.5">Transport mode (optional)</label>
+          <label className="block text-[13px] font-medium text-gray-700 mb-1.5">Transport mode (optional)</label>
           <select
             value={transportMode}
             onChange={(e) => {
@@ -519,7 +545,7 @@ export default function NewOrderForStaffPage() {
               setTransports([]);
               setTransportId("");
             }}
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-1 focus:ring-gray-400"
+            className={inputCls}
           >
             <option value="">— Use customer&apos;s default —</option>
             {transportModes.map((m) => (
@@ -532,11 +558,11 @@ export default function NewOrderForStaffPage() {
 
         {transportMode && transports.length > 0 && (
           <div>
-            <label className="block text-xs font-medium text-gray-500 mb-1.5">Transport (optional)</label>
+            <label className="block text-[13px] font-medium text-gray-700 mb-1.5">Transport (optional)</label>
             <select
               value={transportId}
               onChange={(e) => setTransportId(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:outline-none focus:ring-1 focus:ring-gray-400"
+              className={inputCls}
             >
               <option value="">— None —</option>
               {transports.map((t) => (
@@ -549,24 +575,20 @@ export default function NewOrderForStaffPage() {
         )}
 
         <div>
-          <label className="block text-xs font-medium text-gray-500 mb-1.5">Notes (optional)</label>
+          <label className="block text-[13px] font-medium text-gray-700 mb-1.5">Notes (optional)</label>
           <textarea
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
             rows={3}
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-gray-400"
+            className={`${inputCls} h-auto py-2 resize-none`}
           />
         </div>
       </div>
 
-      <button
-        onClick={handleSubmit}
-        disabled={submitting}
-        className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 disabled:opacity-50"
-      >
-        {submitting ? "Placing order…" : "Place Order"}
-      </button>
-      <span className="ml-3 text-xs text-gray-400">or Ctrl+Enter</span>
+      <div className="flex items-center gap-3">
+        <Btn variant="primary" icon={Send} busy={submitting} onClick={handleSubmit}>{submitting ? "Placing order…" : "Place order"}</Btn>
+        <span className="text-[13px] text-gray-500">or Ctrl+Enter</span>
+      </div>
 
     </div>
   );
@@ -583,22 +605,18 @@ function DraftsPanel({ drafts, now, onOpen, onDiscard }) {
     return new Date(d).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
   };
   return (
-    <details open className="bg-amber-50/60 border border-amber-200 rounded-xl px-4 py-3 mb-4 max-w-3xl">
-      <summary className="cursor-pointer select-none text-sm font-medium text-amber-900">Unfinished orders ({drafts.length})</summary>
+    <details open className="bg-amber-50/70 ring-1 ring-inset ring-amber-200 rounded-2xl px-4 py-3 mb-4 max-w-3xl">
+      <summary className="cursor-pointer select-none text-[14px] font-semibold text-amber-900">Unfinished orders ({drafts.length})</summary>
       <ul className="mt-2 divide-y divide-amber-100">
         {drafts.map((d) => (
-          <li key={d.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-sm">
+          <li key={d.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-[14px]">
             <span className="font-medium text-gray-900">{d.customer_name || d.customer_phone || "No customer yet"}</span>
-            <span className="text-xs text-gray-500">
+            <span className="text-[12px] text-gray-500">
               {d.item_count} item{d.item_count === 1 ? "" : "s"} · {d.updated_by || d.created_by || "staff"} · {ago(d.updated_at)}
             </span>
             <span className="ml-auto flex gap-2">
-              <button onClick={() => onOpen(d.id)} className="px-3 py-1 bg-gray-900 text-white rounded-lg text-xs font-medium hover:bg-gray-800">
-                Continue
-              </button>
-              <button onClick={() => onDiscard(d.id)} className="px-3 py-1 border border-gray-300 rounded-lg text-xs text-gray-600 hover:bg-white">
-                Discard
-              </button>
+              <Btn size="sm" variant="primary" onClick={() => onOpen(d.id)}>Continue</Btn>
+              <IconBtn icon={Trash2} tone="red" label="Discard this unfinished order" onClick={() => onDiscard(d.id)} />
             </span>
           </li>
         ))}

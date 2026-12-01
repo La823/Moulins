@@ -2,16 +2,18 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Banknote, CalendarClock, Clock, Layers, TriangleAlert, Wallet } from "lucide-react";
+import { Banknote, CalendarClock, Clock, Layers, Scale, Settings2, TriangleAlert, Wallet } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import BankCounter from "@/components/admin/cheques/BankCounter";
 import ChequesNav, { setTabInUrl, tabFromUrl } from "@/components/admin/cheques/ChequesNav";
 import { outstanding } from "@/components/admin/cheques/InvoicePicker";
-import { Btn, StatCard, useToast } from "@/components/admin/cheques/ui";
+import { Btn, Segmented, StatCard, useToast } from "@/components/admin/cheques/ui";
 import ToPayTab from "@/components/admin/cheques/register/ToPay";
 import PaymentsTab from "@/components/admin/cheques/register/Payments";
 import PaymentDrawer from "@/components/admin/cheques/register/PaymentDrawer";
 import SuppliersTab from "@/components/admin/cheques/register/Suppliers";
+import AccountsView from "@/components/admin/cheques/register/Accounts";
+import MonthsTab from "@/components/admin/cheques/register/Months";
 import { addDays, inrShort, today } from "@/lib/chequeFormat";
 
 // Cheque register (admin only): every payment to a supplier — cheques and
@@ -22,7 +24,7 @@ import { addDays, inrShort, today } from "@/lib/chequeFormat";
 // writer, bank layouts) it shares one header (ChequesNav).
 // Backend: internal/cheques/register.go, bills.go.
 
-const TABS = ["topay", "payments", "suppliers"];
+const TABS = ["topay", "payments", "suppliers", "months"];
 
 export default function ChequeRegisterPage() {
   const router = useRouter();
@@ -105,7 +107,7 @@ export default function ChequeRegisterPage() {
         aside={<BankCounter counter={counter} edit={counterEdit} setEdit={setCounterEdit} setCounter={setCounter} say={say} onOpen={(id) => setEditing({ id })} />}
       />
 
-      {tab !== "suppliers" && (
+      {(tab === "topay" || tab === "payments") && (
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-5">
           <StatCard icon={Wallet} label="To pay" value={!stats ? "…" : stats.dues ? inrShort(stats.balance) : "—"} sub={stats?.dues && `${stats.suppliers} suppliers, less debit notes`}
             onClick={() => { setTab("topay"); setView("bills"); setIntent((x) => ({ n: x.n + 1 })); }} />
@@ -127,7 +129,17 @@ export default function ChequeRegisterPage() {
         />
       )}
       {tab === "payments" && <PaymentsTab key={intent.n} intent={intent} refresh={refresh} onOpen={(id) => setEditing({ id })} say={say} changed={changed} />}
-      {tab === "suppliers" && <SuppliersTab say={say} />}
+      {tab === "suppliers" && <SuppliersArea say={say} refresh={refresh} onOpen={(id) => setEditing({ id })} />}
+      {tab === "months" && (
+        <MonthsTab
+          say={say} refresh={refresh}
+          onMonth={(from, to) => {
+            setTab("topay");
+            setView("bills");
+            setIntent((x) => ({ n: x.n + 1, show: "", f: { from, to } }));
+          }}
+        />
+      )}
 
       {editing && (
         <PaymentDrawer
@@ -145,5 +157,17 @@ export default function ChequeRegisterPage() {
 
       {toast}
     </>
+  );
+}
+
+// Suppliers: each supplier's account (bills, cheques, the check against
+// Marg), and the settings behind them (credit periods, Marg links).
+function SuppliersArea({ say, refresh, onOpen }) {
+  const [view, setView] = useState("accounts");
+  return (
+    <div className="space-y-4">
+      <Segmented value={view} onChange={setView} options={[["accounts", "Accounts", null, Scale], ["settings", "Credit & Marg links", null, Settings2]]} />
+      {view === "accounts" ? <AccountsView say={say} refresh={refresh} onOpen={onOpen} /> : <SuppliersTab say={say} />}
+    </div>
   );
 }

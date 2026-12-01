@@ -3,7 +3,15 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
+import {
+  ArrowRight, Check, ChevronDown, CirclePlus, ClipboardList, FileText, History, ImagePlus, Images, MessageCircle, PackageOpen, Pencil,
+  Phone, Plus, Printer, Receipt, RotateCcw, Save, Send, ShoppingCart, Trash2, TriangleAlert, Truck, X,
+} from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { NEXT_ORDER_STATUS, ORDER_FLOW, ORDER_STATUS, ORDER_STATUSES, stepLabel } from "@/components/admin/orders/status";
+import PageHeader, { bandBtn, bandGhostBtn } from "@/components/admin/ui/PageHeader";
+import { Btn, Card, DateField, Empty, Field, Popover, Segmented, StatusBadge, cardCls, inputCls, useToast } from "@/components/admin/ui/kit";
+import { fmtWhen } from "@/lib/format";
 import PackerPicker from "@/components/admin/orders/PackerPicker";
 import { useRateHistory, ProductHistoryPanel } from "@/components/admin/MargRateHistory";
 import { useAuth } from "@/context/AuthContext";
@@ -13,28 +21,23 @@ import OrderPacking from "@/components/admin/orders/OrderPacking";
 import { useBreadcrumbTitle, BackLink } from "@/components/admin/Breadcrumbs";
 import ProductPicker, { entryBoxOpen, parseRate, usePastRatesDrawer } from "@/components/admin/orders/ProductPicker";
 
-const STATUSES = [
-  "pending",
-  "confirmed",
-  "packing",
-  "packed",
-  "shipped",
-  "delivered",
-  "cancelled",
-  "refunded",
-];
+// Months until a Marg batch expiry ("YYYYMMDD"); null when it doesn't parse.
+function monthsToExpiry(raw) {
+  const t = raw?.trim();
+  if (!t || t.length !== 8) return null;
+  const now = new Date();
+  return (Number(t.slice(0, 4)) - now.getFullYear()) * 12 + (Number(t.slice(4, 6)) - 1 - now.getMonth());
+}
 
-const STATUS_STYLES = {
-  pending: "bg-yellow-50 text-yellow-700",
-  confirmed: "bg-blue-50 text-blue-700",
-  packing: "bg-amber-50 text-amber-700",
-  transferred: "bg-indigo-50 text-indigo-700",
-  packed: "bg-teal-50 text-teal-700",
-  shipped: "bg-purple-50 text-purple-700",
-  delivered: "bg-green-50 text-green-700",
-  cancelled: "bg-red-50 text-red-700",
-  refunded: "bg-orange-50 text-orange-700",
-};
+// An order event's icon, by its type ("status.packed", "item.added", …).
+function eventIcon(type = "") {
+  const [a, b] = type.split(".");
+  if (a === "status") return ORDER_STATUS[b]?.icon || ArrowRight;
+  if (a === "item") return b === "removed" ? Trash2 : b === "added" ? Plus : Pencil;
+  return { order: CirclePlus, photo: Images, marg: Receipt, delivery: Truck, packing: PackageOpen }[a] || History;
+}
+
+const LOWER_TAB_KEY = "orderDetail.tab";
 
 // Marg stock comes back as a float; whole numbers drop the ".00".
 function formatStock(n) {
@@ -68,8 +71,10 @@ export default function AdminOrderDetail() {
   const [order, setOrder] = useState(null);
   useBreadcrumbTitle(order ? `Order ${order.id.slice(0, 8)}` : null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  // messages go to the toast (an empty one, from clearing, is dropped)
+  const [toast, say] = useToast();
+  const setError = (m) => m && say(m, true);
+  const setSuccess = (m) => m && say(m);
 
   // Editable items state (local copy)
   const [items, setItems] = useState([]);
@@ -88,7 +93,6 @@ export default function AdminOrderDetail() {
   const [showMargModal, setShowMargModal] = useState(false);
   const [margResend, setMargResend] = useState(false); // send again after changes
   const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
-  const [whatsAppError, setWhatsAppError] = useState("");
   const [sendLog, setSendLog] = useState([]);
   const [batchInfoByItem, setBatchInfoByItem] = useState({}); // { [order_item_id]: {curbatch, exp, marg_linked} }
 
@@ -99,7 +103,6 @@ export default function AdminOrderDetail() {
 
   const handleSendWhatsApp = async () => {
     setSendingWhatsApp(true);
-    setWhatsAppError("");
     try {
       const { message, phone } = await apiFetch(`/admin/orders/${id}/whatsapp-message`);
       const digits = phone.replace(/[^\d]/g, "");
@@ -110,7 +113,7 @@ export default function AdminOrderDetail() {
       });
       loadSendLog();
     } catch (err) {
-      setWhatsAppError(err.message);
+      say(err.message || "Could not prepare the WhatsApp message", true);
     } finally {
       setSendingWhatsApp(false);
     }
@@ -120,7 +123,6 @@ export default function AdminOrderDetail() {
     sendLog.find((e) => e.template_key === templateKey);
 
   const [printingPDF, setPrintingPDF] = useState(false);
-  const [printError, setPrintError] = useState("");
 
   // apiFetch always parses JSON, so the PDF download uses a plain fetch
   // with the same Bearer token, opening the resulting blob in a new tab.
@@ -130,7 +132,6 @@ export default function AdminOrderDetail() {
   const handlePrintPDF = async () => {
     const newTab = window.open("", "_blank");
     setPrintingPDF(true);
-    setPrintError("");
     try {
       const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
       const token = localStorage.getItem("token");
@@ -147,7 +148,7 @@ export default function AdminOrderDetail() {
       }
       loadSendLog();
     } catch (err) {
-      setPrintError(err.message);
+      say(err.message || "Could not make the PDF", true);
       newTab?.close();
     } finally {
       setPrintingPDF(false);
@@ -225,14 +226,6 @@ export default function AdminOrderDetail() {
     }
   };
 
-  // Clear alerts after 4s
-  useEffect(() => {
-    if (success) {
-      const t = setTimeout(() => setSuccess(""), 4000);
-      return () => clearTimeout(t);
-    }
-  }, [success]);
-
   // --- Status change ---
   // sending to packing first asks who packs it (PackerPicker), instead of the confirm
   const [choosingPacker, setChoosingPacker] = useState(false);
@@ -243,7 +236,7 @@ export default function AdminOrderDetail() {
       setChoosingPacker(true);
       return;
     }
-    if (newStatus !== "packing" && !confirm(`Change order status from "${order.status}" to "${newStatus}"? The partner will see this update.`)) return;
+    if (newStatus !== "packing" && !confirm(`Change the status to "${ORDER_STATUS[newStatus]?.label || newStatus}"? The partner is told.`)) return;
     if (newStatus === "packing") setSendingToPacking(true);
     try {
       await apiFetch(`/admin/orders/${id}/status`, {
@@ -253,7 +246,7 @@ export default function AdminOrderDetail() {
       setChoosingPacker(false);
       setOrder((prev) => ({ ...prev, status: newStatus }));
       reloadLines(); // confirming splits lines a batch can't fill
-      setSuccess(newStatus === "packing" ? "Sent to packing" : "Status updated");
+      setSuccess(newStatus === "packing" ? "Sent to packing" : `${ORDER_STATUS[newStatus]?.label || "Status updated"} — the partner is told`);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -469,21 +462,21 @@ export default function AdminOrderDetail() {
   const [addingOpen, setAddingOpen] = useState(false);
   const [pastRatesOpen, togglePastRates] = usePastRatesDrawer();
 
-  // --- Activity log: open or folded, remembered between orders ---
-  const [activityOpen, setActivityOpen] = useState(() => {
+  // --- Bills / Packing / Delivery / Activity: one tab at a time, the last
+  // one picked remembered between orders ---
+  const [lowerTab, setLowerTabState] = useState(() => {
     try {
-      return localStorage.getItem("orderDetail.activityOpen") !== "0";
+      return localStorage.getItem(LOWER_TAB_KEY) || "bills";
     } catch {
-      return true;
+      return "bills";
     }
   });
-  const toggleActivity = () =>
-    setActivityOpen((o) => {
-      try {
-        localStorage.setItem("orderDetail.activityOpen", o ? "0" : "1");
-      } catch {}
-      return !o;
-    });
+  const setLowerTab = (t) => {
+    setLowerTabState(t);
+    try {
+      localStorage.setItem(LOWER_TAB_KEY, t);
+    } catch {}
+  };
 
   const commitToOrder = async ({ product, qty, rate, batch }) => {
     setError("");
@@ -706,242 +699,138 @@ export default function AdminOrderDetail() {
   return (
     <div ref={layoutRef} className="xl:flex xl:items-start xl:gap-4">
     <div className="max-w-6xl xl:flex-1 min-w-0">
-      {/* Back link */}
-      <BackLink fallback="/panel/orders" fallbackLabel="All orders" className="inline-flex items-center gap-1 text-sm text-gray-400 hover:text-gray-700 transition-colors" />
-
-      {/* Header */}
-      <div className="flex items-center justify-between mt-4 mb-6">
-        <div>
-          <h2 className="text-lg font-semibold text-gray-800">Order Detail</h2>
-          <p className="text-xs text-gray-400 font-mono mt-0.5">{order.id}</p>
-        </div>
-        {canEdit ? (
-          <select
-            value={order.status}
-            onChange={(e) => handleStatusChange(e.target.value)}
-            className={`text-sm px-3 py-1.5 rounded-full font-medium capitalize border-0 outline-none cursor-pointer ${
-              STATUS_STYLES[order.status] || "bg-gray-100 text-gray-600"
-            }`}
-          >
-            {/* an order still "transferred" (no longer offered) keeps showing it */}
-            {(STATUSES.includes(order.status) ? STATUSES : [order.status, ...STATUSES]).map((s) => (
-              <option key={s} value={s} disabled={!STATUSES.includes(s)}>
-                {s === "packing" ? "Sent to packing" : s.charAt(0).toUpperCase() + s.slice(1)}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <span
-            className={`text-sm px-3 py-1.5 rounded-full font-medium capitalize ${
-              STATUS_STYLES[order.status] || "bg-gray-100 text-gray-600"
-            }`}
-          >
-            {order.status === "packing" ? "Sent to packing" : order.status}
+      {/* Header: the partner, the order's steps and the next one, and the
+          order's actions (WhatsApp, PDF, Marg) */}
+      <PageHeader
+        icon={ShoppingCart}
+        above={<BackLink fallback="/panel/orders" fallbackLabel="All orders" className="inline-flex items-center gap-1 text-[13px] text-white/60 hover:text-white transition-colors" />}
+        title={order.user_name || "Order"}
+        subtitle={
+          <span className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            {order.user_phone && (
+              <span className="inline-flex items-center gap-1 tabular-nums"><Phone className="size-3.5" /> {order.user_phone}</span>
+            )}
+            <span>Placed {fmtWhen(order.created_at)}</span>
+            <span className="tabular-nums" title={`Order ID ${order.id}`}>
+              {order.marg_order_no ? `Marg order #${order.marg_order_no}` : `Order ${order.id.slice(0, 8)}`}
+            </span>
           </span>
-        )}
-      </div>
-
-      {/* WhatsApp order-received message */}
-      <div className="mb-6 flex items-center gap-3 flex-wrap">
-        <button
-          onClick={handleSendWhatsApp}
-          disabled={sendingWhatsApp}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg text-sm font-medium hover:bg-green-700 disabled:opacity-50"
-        >
-          <svg className="w-4 h-4 flex-shrink-0" fill="currentColor" viewBox="0 0 24 24">
-            <path d="M17.472 14.382c-.297-.149-1.758-.867-2.03-.967-.273-.099-.471-.148-.67.15-.197.297-.767.966-.94 1.164-.173.199-.347.223-.644.075-.297-.15-1.255-.463-2.39-1.475-.883-.788-1.48-1.761-1.653-2.059-.173-.297-.018-.458.13-.606.134-.133.298-.347.446-.52.149-.174.198-.298.298-.497.099-.198.05-.371-.025-.52-.075-.149-.669-1.612-.916-2.207-.242-.579-.487-.5-.669-.51-.173-.008-.371-.01-.57-.01-.198 0-.52.074-.792.372-.272.297-1.04 1.016-1.04 2.479 0 1.462 1.065 2.875 1.213 3.074.149.198 2.096 3.2 5.077 4.487.709.306 1.262.489 1.694.625.712.227 1.36.195 1.871.118.571-.085 1.758-.719 2.006-1.413.248-.694.248-1.289.173-1.413-.074-.124-.272-.198-.57-.347z" />
-            <path d="M12.002 2C6.478 2 2 6.477 2 12c0 1.833.488 3.599 1.415 5.153L2 22l4.943-1.393A9.955 9.955 0 0012.002 22C17.525 22 22 17.523 22 12S17.525 2 12.002 2zm0 18.086c-1.63 0-3.204-.436-4.58-1.263l-.328-.196-3.296.929.897-3.309-.216-.34A8.09 8.09 0 013.914 12c0-4.463 3.626-8.086 8.088-8.086 4.462 0 8.086 3.623 8.086 8.086 0 4.462-3.624 8.086-8.086 8.086z" />
-          </svg>
-          {sendingWhatsApp ? "Preparing..." : "Send WhatsApp Message"}
-        </button>
-        {lastSent("order_received_whatsapp") && (
-          <span className="inline-flex items-center gap-1.5 text-xs text-green-700">
-            <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" d="m4.5 12.75 6 6 9-13.5" />
-            </svg>
-            Sent {new Date(lastSent("order_received_whatsapp").sent_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
-          </span>
-        )}
-        {whatsAppError && <p className="text-xs text-red-600">{whatsAppError}</p>}
-
-        {order.status !== "pending" && (
-          <button
-            onClick={handlePrintPDF}
-            disabled={printingPDF}
-            className="inline-flex items-center gap-2 px-4 py-2 border border-gray-300 rounded-lg text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-          >
-            <svg className="w-4 h-4 flex-shrink-0" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M6.72 13.829c-.24.03-.48.062-.72.096m.72-.096a42.415 42.415 0 0110.56 0m-10.56 0L6.34 18m10.94-4.171c.24.03.48.062.72.096m-.72-.096L17.66 18m0 0l.229 2.523a1.125 1.125 0 01-1.12 1.227H7.231c-.662 0-1.18-.568-1.12-1.227L6.34 18m11.318 0h1.091A2.25 2.25 0 0021 15.75V9.456c0-1.081-.768-2.015-1.837-2.175a48.055 48.055 0 00-1.913-.247M6.34 18H5.25A2.25 2.25 0 013 15.75V9.456c0-1.081.768-2.015 1.837-2.175a48.041 48.041 0 011.913-.247m10.5 0a48.536 48.536 0 00-10.5 0m10.5 0V3.375c0-.621-.504-1.125-1.125-1.125h-8.25c-.621 0-1.125.504-1.125 1.125v3.659M18 10.5h.008v.008H18V10.5zm-3 0h.008v.008H15V10.5z" />
-            </svg>
-            {printingPDF ? "Preparing..." : "Print PDF"}
-          </button>
-        )}
-        {lastSent("order_pdf_printed") && (
-          <span className="text-xs text-gray-400">
-            Last printed by {lastSent("order_pdf_printed").sent_by_name || "staff"} on{" "}
-            {new Date(lastSent("order_pdf_printed").sent_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
-          </span>
-        )}
-        {printError && <p className="text-xs text-red-600">{printError}</p>}
-      </div>
-
-      {/* Marg ERP push */}
-      <div className="mb-6 space-y-2">
-        {order.marg_order_no && order.marg_changed_at ? (
-          // changed after it was sent: Marg no longer matches the order
-          <div className="px-4 py-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800 flex flex-wrap items-center gap-3">
-            <div className="flex-1 min-w-[16rem]">
-              <p className="font-medium">Changed after it was sent to Marg (Order No. {order.marg_order_no})</p>
-              <p className="text-xs text-amber-700 mt-0.5">
-                Last change {new Date(order.marg_changed_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}.
-                Send it again to create a new Marg order with the current products and quantities, then delete Order
-                No. {order.marg_order_no} in Marg.
-              </p>
-            </div>
-            {canEdit && ["confirmed", "packing", "packed"].includes(order.status) && (
-              <button
-                onClick={() => { setMargResend(true); setShowMargModal(true); }}
-                className="px-4 py-2 bg-amber-600 text-white rounded-lg text-sm font-medium hover:bg-amber-700"
-              >
-                Send to Marg again
+        }
+        actions={
+          <>
+            <button type="button" onClick={handleSendWhatsApp} disabled={sendingWhatsApp} className={bandGhostBtn(false)}
+              title={lastSent("order_received_whatsapp") ? `Order-received message last sent ${fmtWhen(lastSent("order_received_whatsapp").sent_at)}` : "Send the order-received message on WhatsApp"}>
+              <MessageCircle className="size-4" /> {sendingWhatsApp ? "Preparing…" : "WhatsApp"}
+              {lastSent("order_received_whatsapp") && <Check className="size-3.5 text-emerald-300" strokeWidth={3} />}
+            </button>
+            {order.status !== "pending" && (
+              <button type="button" onClick={handlePrintPDF} disabled={printingPDF} className={bandGhostBtn(false)}
+                title={lastSent("order_pdf_printed") ? `Last printed by ${lastSent("order_pdf_printed").sent_by_name || "staff"}, ${fmtWhen(lastSent("order_pdf_printed").sent_at)}` : "Print the order sheet"}>
+                <Printer className="size-4" /> {printingPDF ? "Preparing…" : "Print PDF"}
+                {lastSent("order_pdf_printed") && <Check className="size-3.5 text-emerald-300" strokeWidth={3} />}
               </button>
             )}
-          </div>
-        ) : order.marg_order_no ? (
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 bg-green-50 border border-green-200 rounded-lg text-xs text-green-700">
-            <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" d="m4.5 12.75 6 6 9-13.5" />
-            </svg>
-            Pushed to Marg — Order No. {order.marg_order_no}
-            {order.marg_pushed_at && (
-              <span className="text-green-500"> on {new Date(order.marg_pushed_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}</span>
+            {order.marg_order_no && !order.marg_changed_at ? (
+              <span className="h-10 inline-flex items-center gap-1.5 px-3.5 rounded-lg text-[14px] font-medium bg-emerald-400/15 text-emerald-200 ring-1 ring-emerald-300/30"
+                title={order.marg_pushed_at ? `Sent ${fmtWhen(order.marg_pushed_at)}` : undefined}>
+                <Check className="size-4" strokeWidth={2.5} /> In Marg #{order.marg_order_no}
+              </span>
+            ) : order.marg_order_no ? (
+              canEdit && ["confirmed", "packing", "packed"].includes(order.status) ? (
+                <button type="button" onClick={() => { setMargResend(true); setShowMargModal(true); }} className="h-10 inline-flex items-center gap-2 px-4 rounded-lg text-[14px] font-semibold bg-amber-400 text-navy-950 hover:bg-amber-300">
+                  <Send className="size-4" /> Send to Marg again
+                </button>
+              ) : (
+                <span className="h-10 inline-flex items-center gap-1.5 px-3.5 rounded-lg text-[14px] font-medium bg-amber-400/15 text-amber-200 ring-1 ring-amber-300/30">
+                  <TriangleAlert className="size-4" /> Changed since sent to Marg
+                </span>
+              )
+            ) : (
+              canEdit &&
+              // the server takes confirmed, sent-to-packing and packed orders
+              ["confirmed", "packing", "packed"].includes(order.status) && (
+                <button type="button" onClick={() => { setMargResend(false); setShowMargModal(true); }} className={bandBtn(false)}>
+                  <Send className="size-4" /> Send to Marg
+                </button>
+              )
             )}
-          </div>
-        ) : (
-          canEdit &&
-          // the server takes confirmed, sent-to-packing and packed orders
-          ["confirmed", "packing", "packed"].includes(order.status) && (
-            <button
-              onClick={() => { setMargResend(false); setShowMargModal(true); }}
-              className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800"
-            >
-              Send to Marg
-            </button>
-          )
-        )}
-        {order.marg_replaced_order_nos?.length > 0 && (
-          <p className="text-xs text-gray-500">
-            Sent again after changes. Earlier Marg order{order.marg_replaced_order_nos.length > 1 ? "s" : ""}{" "}
-            <b className="text-gray-700">{order.marg_replaced_order_nos.join(", ")}</b> should be deleted in Marg.
-          </p>
-        )}
-      </div>
+          </>
+        }
+      >
+        <OrderSteps status={order.status} canEdit={canEdit} busy={sendingToPacking} onStatus={handleStatusChange} />
+      </PageHeader>
 
-      {/* Alerts */}
-      {error && (
-        <div className="mb-4 px-4 py-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-700">
-          {error}
-          <button
-            onClick={() => setError("")}
-            className="float-right text-red-400 hover:text-red-600"
-          >
-            &times;
-          </button>
+      {/* changed after it was sent: Marg no longer matches the order */}
+      {order.marg_order_no && order.marg_changed_at && (
+        <div className="mb-5 flex items-start gap-3 px-4 py-3 rounded-xl bg-amber-50 ring-1 ring-inset ring-amber-200 text-[14px] text-amber-900">
+          <TriangleAlert className="size-5 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-semibold">Changed after it was sent to Marg (order #{order.marg_order_no})</p>
+            <p className="text-[13px] text-amber-800 mt-0.5">
+              Last change {fmtWhen(order.marg_changed_at)}. Send it again to make a new Marg order with the current products and quantities, then delete
+              order #{order.marg_order_no} in Marg.
+            </p>
+          </div>
         </div>
       )}
-      {success && (
-        <div className="mb-4 px-4 py-3 bg-green-50 border border-green-200 rounded-lg text-sm text-green-700">
-          {success}
-        </div>
+      {order.marg_replaced_order_nos?.length > 0 && (
+        <p className="mb-5 flex items-center gap-2 text-[13px] text-gray-600">
+          <Receipt className="size-4 text-gray-400" />
+          Sent again after changes. Earlier Marg order{order.marg_replaced_order_nos.length > 1 ? "s" : ""}{" "}
+          <b className="text-gray-900 tabular-nums">{order.marg_replaced_order_nos.map((n) => "#" + n).join(", ")}</b> should be deleted in Marg.
+        </p>
       )}
 
       <div className="space-y-6">
-        {/* Partner Info */}
-        <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <h3 className="text-sm font-semibold text-gray-700 mb-3">
-            Partner
-          </h3>
-          <div className="grid grid-cols-2 gap-4 text-sm">
-            <div>
-              <span className="text-gray-400">Name</span>
-              <p className="text-gray-900 font-medium">
-                {order.user_name || "—"}
-              </p>
-            </div>
-            <div>
-              <span className="text-gray-400">Phone</span>
-              <p className="text-gray-900 font-medium">
-                {order.user_phone || "—"}
-              </p>
-            </div>
+        {/* Order details: transport, when it was placed, the partner's notes */}
+        <Card title="Order details" icon={ClipboardList}>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-[14px]">
             <OrderTransport order={order} canEdit={canEdit} onSaved={() => loadOrder().catch(() => {})} />
             <div>
-              <span className="text-gray-400">Placed on</span>
-              <p className="text-gray-900">
-                {new Date(order.created_at).toLocaleDateString("en-IN", {
-                  weekday: "short",
-                  day: "numeric",
-                  month: "long",
-                  year: "numeric",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </p>
-            </div>
-            <div>
-              <span className="text-gray-400">Last updated</span>
-              <p className="text-gray-900">
-                {new Date(order.updated_at).toLocaleDateString("en-IN", {
-                  weekday: "short",
-                  day: "numeric",
-                  month: "long",
-                  year: "numeric",
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </p>
+              <span className="text-[13px] text-gray-500">Placed</span>
+              <p className="text-gray-900">{fmtWhen(order.created_at)}</p>
             </div>
           </div>
           {order.notes && (
             <div className="mt-4 pt-3 border-t border-gray-100">
-              <span className="text-xs text-gray-400">Partner notes</span>
-              <p className="text-sm text-gray-700 mt-1">{order.notes}</p>
+              <span className="text-[13px] text-gray-500">Partner&apos;s notes</span>
+              <p className="text-[14px] text-gray-800 mt-1 whitespace-pre-wrap">{order.notes}</p>
             </div>
           )}
-        </div>
+        </Card>
 
         {/* Order Items — Editable */}
-        <div ref={itemsCardRef} className="bg-white rounded-xl border border-gray-200 p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold text-gray-700">
-              Order Items ({items.length})
-            </h3>
+        <div ref={itemsCardRef} className={`${cardCls} p-5`}>
+          <div className="flex flex-wrap items-center gap-2 mb-3">
+            <h3 className="text-[15px] font-semibold text-gray-900">Items</h3>
+            <span className="text-[13px] text-gray-500 tabular-nums">{items.length} line{items.length === 1 ? "" : "s"}</span>
             {canEdit && (
-              <span className="text-[10px] text-amber-600 bg-amber-50 px-2 py-0.5 rounded-full">
-                Edits visible to partner
+              <span className="text-[12px] font-medium text-amber-800 bg-amber-50 ring-1 ring-inset ring-amber-200 px-2 py-0.5 rounded-full">
+                Edits are visible to the partner
               </span>
+            )}
+            {canEdit && (
+              <Btn size="sm" icon={Plus} onClick={() => setAddingOpen(true)} className="ml-auto">Add products</Btn>
             )}
           </div>
 
           {items.length === 0 ? (
-            <p className="text-sm text-gray-400 py-4 text-center">
-              No items in this order
-            </p>
+            <Empty icon={ShoppingCart} title="No items in this order">{canEdit ? "Add products to start it." : null}</Empty>
           ) : (
             <>
             <div className="overflow-x-auto">
-            <table className="w-full text-xs">
+            <table className="w-full text-[13px]">
               <thead>
                 <tr className="border-b border-gray-100">
-                  <th className="text-left py-2 pl-3 text-xs font-medium text-gray-400 uppercase tracking-wider">Product</th>
-                  <th className="text-left py-2 pl-3 text-xs font-medium text-gray-400 uppercase tracking-wider">Batch</th>
-                  <th className="text-right py-2 pr-3 text-xs font-medium text-gray-400 uppercase tracking-wider">MRP</th>
-                  <th className="text-left py-2 text-xs font-medium text-gray-400 uppercase tracking-wider">Expiry</th>
-                  <th className="text-right py-2 pr-3 text-xs font-medium text-gray-400 uppercase tracking-wider">Stock</th>
-                  <th className="text-right py-2 text-xs font-medium text-gray-400 uppercase tracking-wider">Rate</th>
-                  <th className="text-center py-2 text-xs font-medium text-gray-400 uppercase tracking-wider">Qty</th>
-                  <th className="text-right py-2 pr-3 text-xs font-medium text-gray-400 uppercase tracking-wider">Total</th>
-                  <th className="text-left py-2 text-xs font-medium text-gray-400 uppercase tracking-wider">Remarks</th>
+                  <th className="text-left py-2 pl-3 text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Product</th>
+                  <th className="text-left py-2 pl-3 text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Batch</th>
+                  <th className="text-right py-2 pr-3 text-[11px] font-semibold text-gray-500 uppercase tracking-wide">MRP</th>
+                  <th className="text-left py-2 text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Expiry</th>
+                  <th className="text-right py-2 pr-3 text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Stock</th>
+                  <th className="text-right py-2 text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Rate</th>
+                  <th className="text-center py-2 text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Qty</th>
+                  <th className="text-right py-2 pr-3 text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Total</th>
+                  <th className="text-left py-2 text-[11px] font-semibold text-gray-500 uppercase tracking-wide">Remarks</th>
                   <th className="w-8"><span className="sr-only">Remove</span></th>
                 </tr>
               </thead>
@@ -954,15 +843,10 @@ export default function AdminOrderDetail() {
                   const rateUnsaved = pendingRateIds.has(item.id);
                   const lowFor = rateUnsaved ? belowPurchase(item, effectiveRate(item)) : null;
                   const rateSaved = !rateUnsaved && item.rate != null && !(item.id in rateDrafts && parseRate(rateDrafts[item.id]) === undefined);
-                  const rowColour = lowFor
-                    ? "bg-red-50 hover:bg-red-100/70"
-                    : rateUnsaved
-                    ? "bg-amber-50 hover:bg-amber-100/70"
-                    : rateSaved
-                      ? "bg-green-50 hover:bg-green-100/70"
-                      : selectedItem?.id === item.id
-                        ? "bg-blue-50"
-                        : "hover:bg-gray-50";
+                  // colour only where it matters: red when a typed rate is
+                  // below the purchase rate (it can't be saved); the selected
+                  // line is tinted. An unsaved rate shows amber in its own box.
+                  const rowColour = lowFor ? "bg-red-50 hover:bg-red-100/70" : selectedItem?.id === item.id ? "bg-navy-50" : "hover:bg-gray-50";
                   return (
                   <tr
                     key={item.id}
@@ -981,8 +865,8 @@ export default function AdminOrderDetail() {
                     className={`cursor-pointer transition-colors ${rowColour}`}
                   >
                     <td
-                      className={`py-2 pl-2 pr-2 min-w-[11rem] text-gray-900 border-l-4 ${
-                        selectedItem?.id === item.id ? "border-blue-500 font-medium" : "border-transparent"
+                      className={`py-2.5 pl-2 pr-2 min-w-[11rem] text-[14px] font-medium text-gray-900 border-l-4 ${
+                        selectedItem?.id === item.id ? "border-navy-700" : "border-transparent"
                       }`}
                     >
                       {item.product_name}
@@ -1016,7 +900,7 @@ export default function AdminOrderDetail() {
                                 itself differently from its options, so it
                                 sits invisible over a label of just the code. */}
                             <div
-                              className={`relative inline-flex items-center gap-1.5 border border-gray-200 rounded-md py-1 pl-2 pr-1.5 bg-white text-xs text-blue-600 font-medium whitespace-nowrap focus-within:ring-1 focus-within:ring-gray-400 ${
+                              className={`relative inline-flex items-center gap-1.5 border border-gray-200 rounded-md py-1 pl-2 pr-1.5 bg-white text-[13px] text-navy-800 font-medium whitespace-nowrap focus-within:ring-1 focus-within:ring-gray-400 ${
                                 canEdit ? "" : "opacity-50"
                               }`}
                             >
@@ -1050,7 +934,11 @@ export default function AdminOrderDetail() {
                           <td className="py-2 pr-3 text-right tabular-nums text-gray-700 whitespace-nowrap">
                             {currentBatch?.mrp ? `₹${money(currentBatch.mrp)}` : <span className="text-gray-300">—</span>}
                           </td>
-                          <td className="py-2 text-red-600 font-medium whitespace-nowrap">
+                          {/* red only when the batch is close to expiry (under 6 months) */}
+                          <td
+                            className={`py-2 whitespace-nowrap tabular-nums ${monthsToExpiry(currentBatch?.exp) != null && monthsToExpiry(currentBatch?.exp) < 6 ? "text-red-600 font-semibold" : "text-gray-700"}`}
+                            title={monthsToExpiry(currentBatch?.exp) != null && monthsToExpiry(currentBatch?.exp) < 6 ? "Expires within 6 months" : undefined}
+                          >
                             {formatBatchExpiry(currentBatch?.exp) || <span className="text-gray-300 font-normal">—</span>}
                           </td>
                           {/* the chosen batch's stock in Marg — amber when it
@@ -1082,7 +970,7 @@ export default function AdminOrderDetail() {
                         onKeyDown={(e) => {
                           if (e.key === "Enter") handleSaveRates();
                         }}
-                        className={`w-20 px-1.5 py-1 text-right border rounded text-xs tabular-nums focus:outline-none focus:ring-1 focus:ring-gray-400 disabled:bg-gray-50 disabled:text-gray-400 ${
+                        className={`w-24 px-2 py-1.5 text-right border rounded-md text-[13px] tabular-nums focus:outline-none focus:ring-1 focus:ring-gray-400 disabled:bg-gray-50 disabled:text-gray-400 ${
                           item.id in rateDrafts && belowPurchase(item, effectiveRate(item))
                             ? "border-red-400 bg-red-50 text-red-700"
                             : item.id in rateDrafts
@@ -1170,7 +1058,7 @@ export default function AdminOrderDetail() {
                           if (e.key === "Enter") handleSaveRates();
                         }}
                         title={remarkDrafts[item.id] ?? (item.remarks ?? "")}
-                        className={`w-20 px-1.5 py-1 border rounded text-xs focus:outline-none focus:ring-1 focus:ring-gray-400 disabled:bg-gray-50 disabled:text-gray-400 ${
+                        className={`w-28 px-2 py-1.5 border rounded-md text-[13px] focus:outline-none focus:ring-1 focus:ring-gray-400 disabled:bg-gray-50 disabled:text-gray-400 ${
                           item.id in remarkDrafts ? "border-amber-300 bg-amber-50" : "border-gray-200"
                         }`}
                       />
@@ -1224,7 +1112,7 @@ export default function AdminOrderDetail() {
                     v == null ? (
                       <span className="text-gray-300 font-normal">—</span>
                     ) : (
-                      <span className={bold ? "font-semibold" : ""}>₹{money(v)}</span>
+                      <span className={bold ? "font-semibold text-[15px]" : ""}>₹{money(v)}</span>
                     );
                   return (
                     <>
@@ -1252,7 +1140,7 @@ export default function AdminOrderDetail() {
                             onKeyDown={(e) => {
                               if (e.key === "Enter") handleSaveRates();
                             }}
-                            className={`w-20 px-1.5 py-1 text-right border rounded text-xs tabular-nums focus:outline-none focus:ring-1 focus:ring-gray-400 disabled:bg-gray-50 disabled:text-gray-400 ${
+                            className={`w-24 px-2 py-1.5 text-right border rounded-md text-[13px] tabular-nums focus:outline-none focus:ring-1 focus:ring-gray-400 disabled:bg-gray-50 disabled:text-gray-400 ${
                               freightDraft !== undefined ? "border-amber-300 bg-amber-50" : "border-gray-200"
                             }`}
                           />
@@ -1260,7 +1148,7 @@ export default function AdminOrderDetail() {
                         <td colSpan={2}></td>
                       </tr>
                       <tr>
-                        <td colSpan={7} className="pt-1 pb-3 text-right text-xs font-medium text-gray-700">
+                        <td colSpan={7} className="pt-1 pb-3 text-right text-[14px] font-semibold text-gray-900">
                           Order total
                         </td>
                         <td className="pt-1 pb-3 pr-3 text-right tabular-nums text-gray-900 whitespace-nowrap">{cell(grand, true)}</td>
@@ -1276,44 +1164,22 @@ export default function AdminOrderDetail() {
             </>
           )}
 
-          {canEdit && items.length > 0 && (
-            <div className="flex items-center justify-end gap-3 mt-3">
-              {pendingCount > 0 && (
-                <>
-                  <span className="text-xs text-amber-700">
-                    {pendingCount} unsaved change{pendingCount === 1 ? "" : "s"}
-                  </span>
-                  <button
-                    onClick={discardAll}
-                    disabled={savingRates}
-                    className="flex items-center gap-1 text-xs text-gray-400 hover:text-red-600 disabled:opacity-50"
-                    title="Discard all unsaved changes"
-                  >
-                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18 18 6M6 6l12 12" />
-                    </svg>
-                    Discard all
-                  </button>
-                </>
-              )}
-              <button
-                onClick={handleSaveRates}
-                disabled={savingRates || pendingCount === 0}
-                className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                {savingRates ? "Saving…" : "Save"}
+          {/* unsaved rates, remarks or freight: a bar that floats until saved */}
+          {canEdit && pendingCount > 0 && (
+            <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,620px)] flex flex-wrap items-center gap-2 bg-navy-900 text-white rounded-2xl shadow-2xl shadow-navy-950/30 pl-5 pr-2 py-2">
+              <span className="text-[14px] mr-auto py-1">
+                <b className="font-semibold tabular-nums">{pendingCount}</b> unsaved change{pendingCount === 1 ? "" : "s"}
+                {tooLow.length > 0 && <span className="ml-2 text-red-300">· a rate is below the purchase rate</span>}
+              </span>
+              <button type="button" onClick={discardAll} disabled={savingRates}
+                className="h-9 px-3 inline-flex items-center gap-1.5 rounded-lg text-[13px] font-medium hover:bg-white/10 disabled:opacity-50">
+                <RotateCcw className="size-4" /> Discard
+              </button>
+              <button type="button" onClick={handleSaveRates} disabled={savingRates}
+                className="h-9 px-4 inline-flex items-center gap-1.5 rounded-lg bg-gold-400 text-navy-950 text-[13px] font-semibold hover:bg-gold-300 disabled:opacity-60">
+                <Save className="size-4" /> {savingRates ? "Saving…" : "Save"}
               </button>
             </div>
-          )}
-
-          {canEdit && (
-            <button
-              type="button"
-              onClick={() => setAddingOpen(true)}
-              className="mt-4 px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-800 hover:bg-gray-50"
-            >
-              + Add products
-            </button>
           )}
         </div>
 
@@ -1329,9 +1195,9 @@ export default function AdminOrderDetail() {
           >
             <div className={`w-full max-w-6xl bg-white rounded-xl shadow-2xl p-5 my-4 ${pastRatesOpen ? "lg:mr-[460px]" : ""}`}>
               <div className="flex items-center justify-between mb-3">
-                <h3 className="text-base font-semibold text-gray-900">Add products to this order</h3>
-                <button onClick={() => setAddingOpen(false)} className="text-gray-400 hover:text-gray-700 text-xl leading-none px-2" title="Close (Esc in the search box)">
-                  ✕
+                <h3 className="text-[17px] font-semibold text-gray-900">Add products to this order</h3>
+                <button onClick={() => setAddingOpen(false)} className="p-1.5 rounded-lg text-gray-400 hover:text-gray-800 hover:bg-gray-100" title="Close (Esc in the search box)" aria-label="Close">
+                  <X className="size-5" />
                 </button>
               </div>
               <ProductPicker
@@ -1352,296 +1218,161 @@ export default function AdminOrderDetail() {
           </div>
         )}
 
-        {/* Bill Photos */}
-        <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold text-gray-700">
-              Bills ({billPhotos.length})
-            </h3>
-            {canEdit && (
-              <label className="px-3 py-1.5 text-xs font-medium bg-gray-900 text-white rounded-lg hover:bg-gray-800 cursor-pointer transition-colors">
-                {uploadingPhoto ? "Uploading..." : "+ Add Bill"}
-                {/* a photo of the bill, or the bill itself as a PDF */}
-                <input
-                  type="file"
-                  accept="image/*,application/pdf"
-                  onChange={handlePhotoUpload}
-                  disabled={uploadingPhoto}
-                  className="hidden"
-                />
-              </label>
-            )}
-          </div>
-
-          {billPhotos.length === 0 ? (
-            <p className="text-sm text-gray-400 py-4 text-center">
-              No bills attached yet
-            </p>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              {billPhotos.map((photo) => (
-                <div key={photo.id} className="relative group">
-                  <a href={photo.image_url} target="_blank" rel="noopener noreferrer">
-                    {isPdf(photo.image_url) ? (
-                      <div className="w-full h-28 rounded-lg border border-gray-200 bg-red-50 flex flex-col items-center justify-center gap-1 text-red-700">
-                        <svg className="w-8 h-8" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24">
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m2.25 0H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z" />
-                        </svg>
-                        <span className="text-xs font-medium">Bill PDF</span>
-                      </div>
-                    ) : (
-                      <img
-                        src={photo.image_url}
-                        alt="Bill"
-                        className="w-full h-28 object-cover rounded-lg border border-gray-200"
-                      />
-                    )}
-                  </a>
-                  {canEdit && (
-                    <button
-                      onClick={() => handleDeletePhoto(photo.id)}
-                      className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                      title="Remove photo"
-                    >
-                      &times;
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Packing: batch photos, who packed it, every step */}
-        <OrderPacking
-          orderId={order.id}
-          status={order.status}
-          canEdit={canEdit}
-          isAdmin={user?.role === "admin"}
-          onChanged={() => loadOrder().catch(() => {})}
-        />
-
-        {/* Activity Timeline */}
-        {order.events?.length > 0 && (
-          <div className="bg-white rounded-xl border border-gray-200 p-5">
-            {/* Folds away to one line; the choice is remembered for every order. */}
-            <button
-              type="button"
-              onClick={toggleActivity}
-              aria-expanded={activityOpen}
-              className={`w-full flex items-center justify-between gap-3 text-left ${activityOpen ? "mb-4" : ""}`}
-            >
-              <h3 className="text-sm font-semibold text-gray-700">
-                Activity Log <span className="font-normal text-gray-400">({order.events.length})</span>
-              </h3>
-              <span className="flex items-center gap-2 min-w-0 text-xs text-gray-400">
-                {!activityOpen && (
-                  <span className="truncate">Latest: {order.events[order.events.length - 1].description}</span>
-                )}
-                <svg className={`w-4 h-4 shrink-0 transition-transform ${activityOpen ? "rotate-180" : ""}`} fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
-                </svg>
-              </span>
-            </button>
-            {activityOpen && (
-            <div className="relative pl-6">
-              <div className="absolute left-[7px] top-1 bottom-1 w-px bg-gray-200" />
-              <div className="space-y-3">
-                {order.events.map((event, i) => (
-                  <div key={event.id} className="relative flex gap-3">
-                    <div className={`absolute -left-6 top-1 w-[9px] h-[9px] rounded-full border-2 ${
-                      i === order.events.length - 1
-                        ? "bg-gray-900 border-gray-900"
-                        : "bg-white border-gray-300"
-                    }`} />
-                    <div className="min-w-0">
-                      <p className="text-sm text-gray-900">{event.description}</p>
-                      <div className="flex items-center gap-2 mt-0.5 flex-wrap">
-                        <span className="text-[10px] text-gray-400 font-mono">{event.event_type}</span>
-                        <span className="text-[10px] text-gray-300">&middot;</span>
-                        <span className="text-[10px] text-gray-400">
-                          {new Date(event.created_at).toLocaleDateString("en-IN", {
-                            day: "numeric",
-                            month: "short",
-                            year: "numeric",
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}
-                        </span>
-                        {event.actor_name && (
-                          <>
-                            <span className="text-[10px] text-gray-300">&middot;</span>
-                            <span className="text-[10px] font-medium text-teal-700">
-                              by {event.actor_name}
-                              {event.actor_role ? ` (${event.actor_role})` : ""}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-            )}
-          </div>
-        )}
-
-        {/* Delivery Details — Editable */}
-        <div className="bg-white rounded-xl border border-gray-200 p-5">
-          <h3 className="text-sm font-semibold text-gray-700 mb-4">
-            Delivery Details
-          </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs text-gray-500 mb-1">
-                Delivery Person
-              </label>
-              <input
-                type="text"
-                value={delivery.delivery_person}
-                onChange={(e) =>
-                  setDelivery((d) => ({
-                    ...d,
-                    delivery_person: e.target.value,
-                  }))
-                }
-                placeholder="Name of delivery person"
-                disabled={!canEdit}
-                className="w-full px-3 py-2 text-sm text-gray-900 border border-gray-200 rounded-lg focus:border-gray-400 outline-none transition-colors disabled:bg-gray-50 disabled:text-gray-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-gray-500 mb-1">
-                Tracking Number
-              </label>
-              <input
-                type="text"
-                value={delivery.tracking_number}
-                onChange={(e) =>
-                  setDelivery((d) => ({
-                    ...d,
-                    tracking_number: e.target.value,
-                  }))
-                }
-                placeholder="Tracking or reference number"
-                disabled={!canEdit}
-                className="w-full px-3 py-2 text-sm text-gray-900 border border-gray-200 rounded-lg focus:border-gray-400 outline-none transition-colors disabled:bg-gray-50 disabled:text-gray-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-gray-500 mb-1">
-                Expected Delivery
-              </label>
-              <input
-                type="date"
-                value={delivery.expected_delivery}
-                onChange={(e) =>
-                  setDelivery((d) => ({
-                    ...d,
-                    expected_delivery: e.target.value,
-                  }))
-                }
-                disabled={!canEdit}
-                className="w-full px-3 py-2 text-sm text-gray-900 border border-gray-200 rounded-lg focus:border-gray-400 outline-none transition-colors disabled:bg-gray-50 disabled:text-gray-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs text-gray-500 mb-1">
-                E-Way Bill Number <span className="text-gray-400">(optional)</span>
-              </label>
-              <input
-                type="text"
-                value={delivery.eway_bill_number}
-                onChange={(e) =>
-                  setDelivery((d) => ({
-                    ...d,
-                    eway_bill_number: e.target.value,
-                  }))
-                }
-                placeholder="Only if an e-way bill was generated"
-                disabled={!canEdit}
-                className="w-full px-3 py-2 text-sm text-gray-900 border border-gray-200 rounded-lg focus:border-gray-400 outline-none transition-colors disabled:bg-gray-50 disabled:text-gray-500"
-              />
-            </div>
-          </div>
-          <div className="mt-4">
-            <label className="block text-xs text-gray-500 mb-1">
-              Delivery Notes
-            </label>
-            <textarea
-              value={delivery.delivery_notes}
-              onChange={(e) =>
-                setDelivery((d) => ({
-                  ...d,
-                  delivery_notes: e.target.value,
-                }))
-              }
-              rows={2}
-              placeholder="Any delivery instructions or notes..."
-              disabled={!canEdit}
-              className="w-full px-3 py-2 text-sm text-gray-900 border border-gray-200 rounded-lg focus:border-gray-400 outline-none transition-colors resize-none disabled:bg-gray-50 disabled:text-gray-500"
+        {/* Bills, packing, delivery and the activity log: one at a time */}
+        <div>
+          <div className="mb-3">
+            <Segmented
+              value={lowerTab}
+              onChange={setLowerTab}
+              options={[
+                ["bills", "Bills", billPhotos.length || null, FileText],
+                ["packing", "Packing", null, PackageOpen],
+                ["delivery", "Delivery", null, Truck],
+                ["activity", "Activity", order.events?.length || null, History],
+              ]}
             />
           </div>
 
-          <div className="mt-4">
-            <div className="flex items-center justify-between mb-2">
-              <label className="block text-xs text-gray-500">
-                Tracking Image
-              </label>
-              {canEdit && (
-                <label className="px-3 py-1.5 text-xs font-medium bg-gray-900 text-white rounded-lg hover:bg-gray-800 cursor-pointer transition-colors">
-                  {uploadingTracking ? "Uploading..." : "+ Add Tracking Image"}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleTrackingUpload}
-                    disabled={uploadingTracking}
-                    className="hidden"
-                  />
+          {lowerTab === "bills" && (
+            <Card
+              title="Bills" icon={FileText}
+              actions={canEdit && (
+                <label className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg text-[13px] font-medium bg-navy-900 text-white hover:bg-navy-800 cursor-pointer">
+                  <ImagePlus className="size-4" /> {uploadingPhoto ? "Uploading…" : "Add bill"}
+                  {/* a photo of the bill, or the bill itself as a PDF */}
+                  <input type="file" accept="image/*,application/pdf" onChange={handlePhotoUpload} disabled={uploadingPhoto} className="hidden" />
                 </label>
               )}
-            </div>
-            {trackingPhotos.length === 0 ? (
-              <p className="text-sm text-gray-400 py-2 text-center border border-dashed border-gray-200 rounded-lg">
-                No tracking image attached yet
-              </p>
-            ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                {trackingPhotos.map((photo) => (
-                  <div key={photo.id} className="relative group">
-                    <a href={photo.image_url} target="_blank" rel="noopener noreferrer">
-                      <img
-                        src={photo.image_url}
-                        alt="Tracking"
-                        className="w-full h-28 object-cover rounded-lg border border-gray-200"
-                      />
-                    </a>
-                    {canEdit && (
-                      <button
-                        onClick={() => handleDeletePhoto(photo.id, "Tracking image")}
-                        className="absolute top-1 right-1 w-6 h-6 rounded-full bg-black/60 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                        title="Remove tracking image"
-                      >
-                        &times;
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+            >
+              {billPhotos.length === 0 ? (
+                <Empty icon={FileText} title="No bills attached yet">A photo of the bill, or the bill as a PDF.</Empty>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {billPhotos.map((photo) => (
+                    <div key={photo.id} className="relative group">
+                      <a href={photo.image_url} target="_blank" rel="noopener noreferrer">
+                        {isPdf(photo.image_url) ? (
+                          <div className="w-full h-32 rounded-xl border border-stone-200 bg-red-50 flex flex-col items-center justify-center gap-1 text-red-700">
+                            <FileText className="size-8" strokeWidth={1.5} />
+                            <span className="text-[12px] font-medium">Bill PDF</span>
+                          </div>
+                        ) : (
+                          <img src={photo.image_url} alt="Bill" className="w-full h-32 object-cover rounded-xl border border-stone-200" />
+                        )}
+                      </a>
+                      {canEdit && (
+                        <button onClick={() => handleDeletePhoto(photo.id)} title="Remove this bill" aria-label="Remove this bill"
+                          className="absolute top-1.5 right-1.5 size-7 rounded-full bg-navy-950/70 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Card>
+          )}
 
-          {canEdit && (
-            <div className="mt-4 flex justify-end">
-              <button
-                onClick={handleSaveDelivery}
-                disabled={savingDelivery}
-                className="px-5 py-2 text-sm font-medium bg-gray-900 text-white rounded-lg hover:bg-gray-800 disabled:opacity-50 transition-colors"
-              >
-                {savingDelivery ? "Saving..." : "Save Delivery Details"}
-              </button>
-            </div>
+          {/* Packing: batch photos, who packed it, every step */}
+          {lowerTab === "packing" && (
+            <OrderPacking
+              orderId={order.id}
+              status={order.status}
+              canEdit={canEdit}
+              isAdmin={user?.role === "admin"}
+              onChanged={() => loadOrder().catch(() => {})}
+            />
+          )}
+
+          {lowerTab === "delivery" && (
+            <Card title="Delivery" icon={Truck} info="The partner sees these details.">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4">
+                <Field label="Delivery person">
+                  <input type="text" value={delivery.delivery_person} disabled={!canEdit} placeholder="Name of the delivery person"
+                    onChange={(e) => setDelivery((d) => ({ ...d, delivery_person: e.target.value }))} className={`${inputCls} disabled:bg-gray-50 disabled:text-gray-500`} />
+                </Field>
+                <Field label="Tracking number">
+                  <input type="text" value={delivery.tracking_number} disabled={!canEdit} placeholder="Tracking or reference number"
+                    onChange={(e) => setDelivery((d) => ({ ...d, tracking_number: e.target.value }))} className={`${inputCls} disabled:bg-gray-50 disabled:text-gray-500`} />
+                </Field>
+                <Field label="Expected delivery">
+                  {canEdit ? (
+                    <DateField value={delivery.expected_delivery} onChange={(v) => setDelivery((d) => ({ ...d, expected_delivery: v }))} quick={[0, 1, 2, 3, 5]} postDatedHint={false} />
+                  ) : (
+                    <input type="date" value={delivery.expected_delivery} disabled className={`${inputCls} disabled:bg-gray-50 disabled:text-gray-500`} />
+                  )}
+                </Field>
+                <Field label="E-way bill number" hint="Only if an e-way bill was made.">
+                  <input type="text" value={delivery.eway_bill_number} disabled={!canEdit} placeholder="—"
+                    onChange={(e) => setDelivery((d) => ({ ...d, eway_bill_number: e.target.value }))} className={`${inputCls} disabled:bg-gray-50 disabled:text-gray-500`} />
+                </Field>
+              </div>
+              <Field label="Delivery notes">
+                <textarea value={delivery.delivery_notes} disabled={!canEdit} rows={2} placeholder="Any delivery instructions or notes…"
+                  onChange={(e) => setDelivery((d) => ({ ...d, delivery_notes: e.target.value }))} className={`${inputCls} h-auto py-2 resize-none disabled:bg-gray-50 disabled:text-gray-500`} />
+              </Field>
+
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-[13px] font-medium text-gray-700">Tracking image</span>
+                {canEdit && (
+                  <label className="h-8 px-2.5 inline-flex items-center gap-1.5 rounded-lg text-[13px] font-medium border border-gray-300 bg-white text-gray-800 hover:bg-gray-50 cursor-pointer">
+                    <ImagePlus className="size-4" /> {uploadingTracking ? "Uploading…" : "Add image"}
+                    <input type="file" accept="image/*" onChange={handleTrackingUpload} disabled={uploadingTracking} className="hidden" />
+                  </label>
+                )}
+              </div>
+              {trackingPhotos.length === 0 ? (
+                <p className="text-[13px] text-gray-400 py-3 text-center border border-dashed border-gray-200 rounded-xl">No tracking image yet</p>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {trackingPhotos.map((photo) => (
+                    <div key={photo.id} className="relative group">
+                      <a href={photo.image_url} target="_blank" rel="noopener noreferrer">
+                        <img src={photo.image_url} alt="Tracking" className="w-full h-32 object-cover rounded-xl border border-stone-200" />
+                      </a>
+                      {canEdit && (
+                        <button onClick={() => handleDeletePhoto(photo.id, "Tracking image")} title="Remove this tracking image" aria-label="Remove this tracking image"
+                          className="absolute top-1.5 right-1.5 size-7 rounded-full bg-navy-950/70 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {canEdit && (
+                <div className="mt-5 flex justify-end">
+                  <Btn variant="primary" icon={Save} busy={savingDelivery} onClick={handleSaveDelivery}>Save delivery details</Btn>
+                </div>
+              )}
+            </Card>
+          )}
+
+          {lowerTab === "activity" && (
+            <Card title="Activity" icon={History} info="Newest first. The partner sees most of these in their order history.">
+              {!order.events?.length ? (
+                <Empty icon={History} title="Nothing yet" />
+              ) : (
+                <ol className="relative border-l border-gray-200 ml-3 space-y-4">
+                  {[...order.events].reverse().map((event) => {
+                    const Icon = eventIcon(event.event_type);
+                    return (
+                      <li key={event.id} className="ml-5">
+                        <span className="absolute -left-3 size-6 rounded-full bg-white ring-1 ring-gray-200 flex items-center justify-center">
+                          <Icon className="size-3.5 text-gray-500" />
+                        </span>
+                        <p className="text-[14px] text-gray-900">{event.description}</p>
+                        <p className="text-[12px] text-gray-500">
+                          {fmtWhen(event.created_at)}
+                          {event.actor_name && <> · {event.actor_name}{event.actor_role ? ` (${event.actor_role})` : ""}</>}
+                        </p>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </Card>
           )}
         </div>
       </div>
@@ -1653,6 +1384,7 @@ export default function AdminOrderDetail() {
           onConfirm={(packer) => handleStatusChange("packing", packer)}
         />
       )}
+      {toast}
       {showMargModal && (
         <MargBatchPickerModal
           orderId={id}
@@ -1679,6 +1411,69 @@ export default function AdminOrderDetail() {
         <aside style={{ marginTop: panelTop }} className="hidden xl:block w-[27rem] shrink-0 sticky top-4 max-h-[calc(100vh-2rem)] overflow-y-auto bg-white rounded-xl border border-gray-200 p-4">
           {historyPanel}
         </aside>
+      )}
+    </div>
+  );
+}
+
+// The order's way through, in the header band: pending → confirmed → sent to
+// packing → packed → shipped → delivered, done steps ticked, the current one
+// gold; the next step as one button and every other status under "More".
+// A cancelled or refunded order shows just its status.
+function OrderSteps({ status, canEdit, busy, onStatus }) {
+  const at = ORDER_FLOW.indexOf(status === "transferred" ? "packing" : status);
+  const next = NEXT_ORDER_STATUS[status];
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-4">
+      {at < 0 ? (
+        <span className="inline-flex rounded-full bg-white p-0.5"><StatusBadge s={status} map={ORDER_STATUS} /></span>
+      ) : (
+        <ol className="flex flex-wrap items-center gap-1">
+          {ORDER_FLOW.map((k, i) => {
+            const S = ORDER_STATUS[k];
+            const done = i < at, cur = i === at;
+            return (
+              <li key={k} className="flex items-center gap-1">
+                {i > 0 && <span className={`w-5 h-0.5 rounded ${i <= at ? "bg-gold-400" : "bg-white/15"}`} />}
+                <span className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full text-[12px] font-medium whitespace-nowrap ${cur ? "bg-gold-400 text-navy-950" : done ? "bg-white/10 text-white" : "text-white/45 ring-1 ring-inset ring-white/15"}`}>
+                  {done ? <Check className="size-3.5" strokeWidth={2.5} /> : <S.icon className="size-3.5" />}
+                  {S.label}
+                </span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+      {canEdit && (
+        <div className="flex items-center gap-2">
+          {next && (
+            <button type="button" onClick={() => onStatus(next)} disabled={busy} className={bandBtn(false)}>
+              <ArrowRight className="size-4" /> {stepLabel(next)}
+            </button>
+          )}
+          <Popover
+            align="right" width="w-60"
+            button={({ toggle }) => (
+              <button type="button" onClick={toggle} className={bandGhostBtn(false)}>
+                More <ChevronDown className="size-4" />
+              </button>
+            )}
+          >
+            {({ close }) => (
+              <div className="space-y-0.5">
+                {ORDER_STATUSES.filter((k) => k !== status).map((k) => {
+                  const S = ORDER_STATUS[k];
+                  return (
+                    <button key={k} type="button" onClick={() => { close(); onStatus(k); }}
+                      className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-[13px] text-left hover:bg-gray-100 ${k === "cancelled" || k === "refunded" ? "text-red-600" : "text-gray-700"}`}>
+                      <S.icon className="size-4" /> {k === "packing" ? "Send to packing" : `Mark ${S.label.toLowerCase()}`}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </Popover>
+        </div>
       )}
     </div>
   );

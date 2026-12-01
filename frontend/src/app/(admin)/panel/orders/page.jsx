@@ -1,484 +1,299 @@
 "use client";
 
-import { Suspense, useState, useEffect, useCallback } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import Link from "next/link";
+import {
+  ArrowDown, ArrowRight, ArrowUp, ChevronLeft, ChevronRight, CircleAlert, ClipboardList, FilePen, Headset, Hourglass, PackageOpen, Plus,
+  Receipt, ShoppingCart, Sun, TriangleAlert, Users, X,
+} from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import PackerPicker from "@/components/admin/orders/PackerPicker";
+import { NEXT_ORDER_STATUS, ORDER_STATUS, ORDER_STATUSES } from "@/components/admin/orders/status";
+import PageHeader, { bandBtn, bandGhostBtn } from "@/components/admin/ui/PageHeader";
+import { Btn, Chip, DateRangeButton, Empty, Money, SearchBox, Segmented, StatCard, StatusBadge, cardCls, thCls, useToast } from "@/components/admin/ui/kit";
+import { ago, fmtWhen, inrShort, today } from "@/lib/format";
 
-const STATUS_STYLES = {
-  pending: "bg-yellow-50 text-yellow-700 border-yellow-200",
-  confirmed: "bg-blue-50 text-blue-700 border-blue-200",
-  packing: "bg-amber-50 text-amber-700 border-amber-200",
-  transferred: "bg-indigo-50 text-indigo-700 border-indigo-200",
-  packed: "bg-teal-50 text-teal-700 border-teal-200",
-  shipped: "bg-purple-50 text-purple-700 border-purple-200",
-  delivered: "bg-green-50 text-green-700 border-green-200",
-  cancelled: "bg-red-50 text-red-700 border-red-200",
-  refunded: "bg-orange-50 text-orange-700 border-orange-200",
-};
+// All orders (staff): partners' orders from the app and ones staff placed for
+// them. Tabs by status with counts, summary cards that filter (pending,
+// rates missing, not in Marg, in packing, today), search by partner, phone,
+// Marg order no. or order id, a date range, and the next status one click
+// away on each row (sending to packing first asks who packs it).
+// Backend: GET /admin/orders (+ ?from&to&flag) and /admin/orders/summary.
 
-// who placed the order (placed_by from the API): an order the partner placed
-// themselves stays white; staff on the partner's behalf, or one of the
-// partner's team members, get a tinted row, a coloured left edge and a tag
+const LIMIT = 20;
+const FLAGS = { rates_missing: "Rates missing", not_in_marg: "Not in Marg" };
+
+// who placed it, when not the partner themselves
 const PLACED_BY = {
-  staff: {
-    label: "Placed by staff",
-    row: "bg-sky-50/70 hover:bg-sky-100/70",
-    edge: "border-sky-400",
-    tag: "bg-sky-100 text-sky-800",
-    dot: "bg-sky-400",
-  },
-  team: {
-    label: "Placed by team member",
-    row: "bg-violet-50/70 hover:bg-violet-100/70",
-    edge: "border-violet-400",
-    tag: "bg-violet-100 text-violet-800",
-    dot: "bg-violet-400",
-  },
+  staff: { icon: Headset, label: "Placed by staff", cls: "bg-sky-50 text-sky-800 ring-sky-200" },
+  team: { icon: Users, label: "Placed by a team member", cls: "bg-violet-50 text-violet-800 ring-violet-200" },
 };
-
-const money = (v) =>
-  `₹${Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-
-// whether every line of the order has a rate yet
-function RatesMarker({ priced, total }) {
-  if (!total) return null;
-  const missing = total - priced;
-  const [label, style, title] =
-    missing <= 0
-      ? ["All rates in", "bg-green-50 text-green-700", "Every line has a rate"]
-      : priced === 0
-        ? ["No rates yet", "bg-gray-100 text-gray-500", "No line has a rate yet"]
-        : [`${missing} rate${missing === 1 ? "" : "s"} missing`, "bg-amber-50 text-amber-700", `${priced} of ${total} lines have a rate`];
-  return (
-    <span title={title} className={`mt-1 inline-block text-[10.5px] px-2 py-0.5 rounded-full font-medium ${style}`}>
-      {label}
-    </span>
-  );
-}
-
-const STATUSES = [
-  "pending",
-  "confirmed",
-  "packing",
-  "packed",
-  "shipped",
-  "delivered",
-  "cancelled",
-  "refunded",
-];
-
-const STATUS_TABS = [
-  { value: "", label: "All" },
-  { value: "pending", label: "Pending" },
-  { value: "confirmed", label: "Confirmed" },
-  { value: "packing", label: "Sent to packing" },
-  { value: "packed", label: "Packed" },
-  { value: "shipped", label: "Shipped" },
-  { value: "delivered", label: "Delivered" },
-  { value: "cancelled", label: "Cancelled" },
-  { value: "refunded", label: "Refunded" },
-];
 
 export default function AdminOrdersPage() {
   return (
     <Suspense fallback={null}>
-      <AdminOrdersPageInner />
+      <OrdersPage />
     </Suspense>
   );
 }
 
-function AdminOrdersPageInner() {
+function OrdersPage() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const [orders, setOrders] = useState([]);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(0);
-  const [page, setPage] = useState(1);
-  const [loading, setLoading] = useState(true);
-  const [updatingStatus, setUpdatingStatus] = useState(null);
-
-  // Filters — statusFilter starts from ?status= so links like the
-  // dashboard's "View all" pending/confirmed widgets land pre-filtered.
-  const [statusFilter, setStatusFilter] = useState(searchParams.get("status") || "");
-  const [search, setSearch] = useState("");
+  const params = useSearchParams();
+  // filters start from the address, so links like the dashboard's "View all"
+  // land pre-filtered (?status=pending, ?flag=not_in_marg)
+  const [status, setStatus] = useState(params.get("status") || "");
+  const [flag, setFlag] = useState(FLAGS[params.get("flag")] ? params.get("flag") : "");
+  const [range, setRange] = useState({ from: "", to: "" });
   const [searchInput, setSearchInput] = useState("");
+  const [search, setSearch] = useState("");
   const [sort, setSort] = useState("newest");
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState(null); // { orders, total, total_pages }
+  const [summary, setSummary] = useState(null);
+  const [busyId, setBusyId] = useState(null);
+  const [packingFor, setPackingFor] = useState(null); // order waiting for a packer
+  const [reload, setReload] = useState(0);
+  const [toast, say] = useToast();
 
-  const limit = 20;
-
-  const fetchOrders = useCallback(() => {
-    setLoading(true);
-    const params = new URLSearchParams({ page, limit });
-    if (statusFilter) params.set("status", statusFilter);
-    if (search) params.set("search", search);
-    if (sort) params.set("sort", sort);
-
-    apiFetch(`/admin/orders?${params}`)
-      .then((data) => {
-        setOrders(data.orders || []);
-        setTotal(data.total || 0);
-        setTotalPages(data.total_pages || 0);
-      })
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, [page, statusFilter, search, sort]);
-
+  // search as you type
   useEffect(() => {
-    fetchOrders();
-  }, [fetchOrders]);
+    const t = setTimeout(() => {
+      setSearch(searchInput.trim());
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(t);
+  }, [searchInput]);
 
-  // Reset to page 1 when filters change
-  useEffect(() => {
+  // a new filter starts again from page 1
+  const filter = (fn) => {
+    fn();
     setPage(1);
-  }, [statusFilter, search, sort]);
+  };
 
-  // sending to packing first asks who packs it (PackerPicker)
-  const [packingFor, setPackingFor] = useState(null); // order id waiting for a packer
-  const handleStatusChange = async (orderId, newStatus, packer) => {
-    const current = orders.find((o) => o.id === orderId)?.status;
-    if (newStatus === "packing" && current !== "packing" && packer === undefined) {
-      setPackingFor(orderId);
-      return;
-    }
-    setUpdatingStatus(orderId);
+  useEffect(() => {
+    let off = false;
+    const qs = new URLSearchParams({ page: String(page), limit: String(LIMIT), sort });
+    if (status) qs.set("status", status);
+    if (search) qs.set("search", search);
+    if (flag) qs.set("flag", flag);
+    if (range.from) qs.set("from", range.from);
+    if (range.to) qs.set("to", range.to);
+    apiFetch(`/admin/orders?${qs}`)
+      .then((d) => !off && setData(d))
+      .catch((e) => !off && say(e.message || "Could not load orders", true));
+    return () => {
+      off = true;
+    };
+  }, [page, status, search, flag, range, sort, reload, say]);
+
+  useEffect(() => {
+    apiFetch("/admin/orders/summary").then(setSummary).catch(() => {});
+  }, [reload]);
+
+  // Moves an order on; sending to packing first asks who packs it.
+  const setOrderStatus = async (o, next, packer) => {
+    if (next === "packing" && o.status !== "packing" && packer === undefined) return setPackingFor(o);
+    setBusyId(o.id);
     try {
-      await apiFetch(`/admin/orders/${orderId}/status`, {
+      await apiFetch(`/admin/orders/${o.id}/status`, {
         method: "PUT",
-        body: JSON.stringify({ status: newStatus, ...(packer ? { packing_assignee: packer } : {}) }),
+        body: JSON.stringify({ status: next, ...(packer ? { packing_assignee: packer } : {}) }),
       });
       setPackingFor(null);
-      setOrders((prev) =>
-        prev.map((o) => (o.id === orderId ? { ...o, status: newStatus } : o))
-      );
-    } catch (err) {
-      alert("Failed to update status: " + err.message);
+      say(`${o.user_name || "Order"} → ${ORDER_STATUS[next].label}. The partner is told.`);
+      setReload((n) => n + 1);
+    } catch (e) {
+      say(`Could not change the status: ${e.message || "error"}`, true);
     } finally {
-      setUpdatingStatus(null);
+      setBusyId(null);
     }
   };
 
-  const handleSearch = (e) => {
-    e.preventDefault();
-    setSearch(searchInput.trim());
-  };
+  const counts = summary?.status_counts || {};
+  const orders = data?.orders || [];
+  const total = data?.total || 0;
+  const pages = data?.total_pages || 1;
+  const filtered = !!(status || search || flag || range.from || range.to);
+  const isToday = range.from === today() && range.to === today();
+  const clearAll = () => filter(() => {
+    setStatus("");
+    setFlag("");
+    setRange({ from: "", to: "" });
+    setSearchInput("");
+    setSearch("");
+  });
 
   return (
     <>
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <h2 className="text-lg font-semibold text-gray-800">Orders</h2>
-        <div className="flex items-center gap-3">
-          {!loading && (
-            <span className="text-sm text-gray-400">
-              {total} {statusFilter ? statusFilter : "total"}
-            </span>
-          )}
-          <Link
-            href="/panel/orders/drafts"
-            className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50"
-          >
-            Unfinished Orders
-          </Link>
-          <Link
-            href="/panel/orders/new"
-            className="px-3 py-1.5 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800"
-          >
-            Create Order
-          </Link>
-        </div>
+      <PageHeader
+        icon={ShoppingCart}
+        title="Orders"
+        subtitle="Partners' orders from the app and the ones staff place for them, from pending to delivered."
+        actions={
+          <>
+            <button type="button" onClick={() => router.push("/panel/orders/drafts")} className={bandGhostBtn(false)}>
+              <FilePen className="size-4" /> Unfinished orders
+            </button>
+            <button type="button" onClick={() => router.push("/panel/orders/new")} className={bandBtn(false)}>
+              <Plus className="size-4" /> Create order
+            </button>
+          </>
+        }
+        tabs={[
+          { k: "", label: "All", count: summary?.total },
+          ...ORDER_STATUSES.map((k) => ({ k, label: ORDER_STATUS[k].label, icon: ORDER_STATUS[k].icon, count: counts[k] })),
+        ]}
+        active={status}
+        onTab={(k) => filter(() => setStatus(k))}
+      />
+
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-5">
+        <StatCard icon={Hourglass} tone="amber" label="To confirm" value={summary ? String(counts.pending || 0) : "…"} sub="pending orders"
+          onClick={() => filter(() => { setStatus("pending"); setFlag(""); })} active={status === "pending" && !flag} />
+        <StatCard icon={CircleAlert} tone="red" label="Rates missing" value={summary ? String(summary.rates_missing) : "…"} sub="open orders with an unpriced line"
+          onClick={() => filter(() => { setFlag("rates_missing"); setStatus(""); })} active={flag === "rates_missing"} />
+        <StatCard icon={Receipt} tone="indigo" label="Not in Marg" value={summary ? String(summary.not_in_marg) : "…"} sub="confirmed to packed, not sent"
+          onClick={() => filter(() => { setFlag("not_in_marg"); setStatus(""); })} active={flag === "not_in_marg"} />
+        <StatCard icon={PackageOpen} tone="sky" label="In packing" value={summary ? String(counts.packing || 0) : "…"} sub="sent to packing"
+          onClick={() => filter(() => { setStatus("packing"); setFlag(""); })} active={status === "packing" && !flag} />
+        <StatCard icon={Sun} tone="gray" label="Today" value={summary ? String(summary.today_count) : "…"} sub={summary && `${inrShort(summary.today_total)} priced so far`}
+          onClick={() => filter(() => setRange(isToday ? { from: "", to: "" } : { from: today(), to: today() }))} active={isToday} />
       </div>
 
-      {/* Filters bar */}
-      <div className="space-y-4 mb-6">
-        {/* Status tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto pb-1">
-          {STATUS_TABS.map((tab) => (
-            <button
-              key={tab.value}
-              onClick={() => setStatusFilter(tab.value)}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-lg whitespace-nowrap transition-colors ${
-                statusFilter === tab.value
-                  ? "bg-gray-900 text-white"
-                  : "bg-gray-100 text-gray-500 hover:bg-gray-200 hover:text-gray-700"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {/* Search + Sort */}
-        <div className="flex items-center gap-3">
-          <form onSubmit={handleSearch} className="flex-1 relative">
-            <svg
-              className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.5}
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z"
-              />
-            </svg>
-            <input
-              type="text"
-              value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search by partner name or phone..."
-              className="w-full pl-9 pr-4 py-2 text-sm border border-gray-200 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-transparent text-gray-900 placeholder:text-gray-400"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearch("");
-                  setSearchInput("");
-                }}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
-              >
-                <svg
-                  className="w-4 h-4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={1.5}
-                  viewBox="0 0 24 24"
-                >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    d="M6 18 18 6M6 6l12 12"
-                  />
-                </svg>
-              </button>
-            )}
-          </form>
-
-          {/* Sort toggle */}
-          <button
-            onClick={() =>
-              setSort((s) => (s === "newest" ? "oldest" : "newest"))
-            }
-            className="flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-gray-600 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors whitespace-nowrap"
-          >
-            <svg
-              className={`w-3.5 h-3.5 transition-transform ${
-                sort === "oldest" ? "rotate-180" : ""
-              }`}
-              fill="none"
-              stroke="currentColor"
-              strokeWidth={1.5}
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                d="M3 4.5h14.25M3 9h9.75M3 13.5h5.25m5.25-.75L17.25 9m0 0L21 12.75M17.25 9v12"
-              />
-            </svg>
-            {sort === "newest" ? "Newest first" : "Oldest first"}
-          </button>
-        </div>
-      </div>
-
-      {/* Table */}
-      {loading ? (
-        <div className="space-y-3">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <div
-              key={i}
-              className="animate-pulse bg-white rounded-xl border border-gray-200 p-5"
-            >
-              <div className="h-4 bg-gray-100 rounded w-1/3 mb-2" />
-              <div className="h-3 bg-gray-100 rounded w-1/2" />
-            </div>
-          ))}
-        </div>
-      ) : orders.length === 0 ? (
-        <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
-          <svg
-            className="w-10 h-10 text-gray-300 mx-auto mb-3"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth={1.5}
-            viewBox="0 0 24 24"
-          >
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"
-            />
-          </svg>
-          <p className="text-sm text-gray-400">
-            {search || statusFilter
-              ? "No orders match your filters"
-              : "No orders yet"}
-          </p>
-          {(search || statusFilter) && (
-            <button
-              onClick={() => {
-                setStatusFilter("");
-                setSearch("");
-                setSearchInput("");
-              }}
-              className="mt-3 text-xs text-gray-500 hover:text-gray-700 underline"
-            >
-              Clear filters
+      <div className={cardCls}>
+        <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-center gap-2.5">
+          <SearchBox value={searchInput} onChange={setSearchInput} placeholder="Search partner, phone, Marg no. or order ID" className="w-full sm:w-96" />
+          <DateRangeButton label="Placed" from={range.from} to={range.to} onChange={(a, b) => filter(() => setRange({ from: a, to: b }))} />
+          <Segmented size="sm" value={sort} onChange={(v) => filter(() => setSort(v))}
+            options={[["newest", "Newest", null, ArrowDown], ["oldest", "Oldest", null, ArrowUp]]} />
+          {flag && <Chip onRemove={() => filter(() => setFlag(""))}>{FLAGS[flag]}</Chip>}
+          {filtered && (
+            <button type="button" onClick={clearAll} className="text-[13px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1">
+              <X className="size-3.5" /> Clear all
             </button>
           )}
+          {data && <span className="ml-auto text-[13px] text-gray-500 tabular-nums">{total} order{total === 1 ? "" : "s"}</span>}
         </div>
-      ) : (
-        <>
-        {/* key for the row colours */}
-        <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500">
-          <span className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-sm border border-gray-300 bg-white" />
-            Placed by the partner
-          </span>
-          {Object.entries(PLACED_BY).map(([key, v]) => (
-            <span key={key} className="flex items-center gap-1.5">
-              <span className={`h-2.5 w-2.5 rounded-sm ${v.dot}`} />
-              {v.label}
-            </span>
-          ))}
-        </div>
-        <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-gray-100 bg-gray-50">
-                <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Order
-                </th>
-                <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Partner
-                </th>
-                <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Items
-                </th>
-                <th className="text-right px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Total
-                </th>
-                <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Date
-                </th>
-                <th className="text-left px-5 py-3 text-xs font-medium text-gray-500 uppercase tracking-wider">
-                  Status
-                </th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {orders.map((order) => {
-                const by = PLACED_BY[order.placed_by];
-                return (
-                <tr
-                  key={order.id}
-                  className={`cursor-pointer ${by ? by.row : "hover:bg-gray-50"}`}
-                  onClick={() => router.push(`/panel/orders/${order.id}`)}
-                >
-                  <td className={`px-5 py-3 font-mono text-xs text-gray-500 ${by ? `border-l-4 ${by.edge}` : "border-l-4 border-transparent"}`}>
-                    {order.id.slice(0, 8)}
-                  </td>
-                  <td className="px-5 py-3">
-                    <p className="font-medium text-gray-900">
-                      {order.user_name || "No name"}
-                    </p>
-                    <p className="text-xs text-gray-400">{order.user_phone}</p>
-                    {by && (
-                      <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[11px] font-medium ${by.tag}`}>
-                        {by.label}
-                        {order.placed_by_name ? ` · ${order.placed_by_name}` : ""}
-                      </span>
-                    )}
-                  </td>
-                  <td className="px-5 py-3 text-gray-600">
-                    {order.item_count}
-                  </td>
-                  <td className="px-5 py-3 text-right whitespace-nowrap">
-                    <p className={`font-medium tabular-nums ${order.order_total != null ? "text-gray-900" : "text-gray-300"}`}>
-                      {order.order_total != null ? money(order.order_total) : "—"}
-                    </p>
-                    <RatesMarker priced={order.priced_count ?? 0} total={order.item_count || 0} />
-                  </td>
-                  <td className="px-5 py-3 text-gray-500 text-xs">
-                    {new Date(order.created_at).toLocaleDateString("en-IN", {
-                      day: "numeric",
-                      month: "short",
-                      year: "numeric",
-                    })}
-                    <span className="block text-gray-400 whitespace-nowrap">
-                      {new Date(order.created_at).toLocaleTimeString("en-IN", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </span>
-                  </td>
-                  <td className="px-5 py-3">
-                    <select
-                      value={order.status}
-                      onChange={(e) => {
-                        e.stopPropagation();
-                        handleStatusChange(order.id, e.target.value);
-                      }}
-                      onClick={(e) => e.stopPropagation()}
-                      disabled={updatingStatus === order.id}
-                      className={`text-[11px] px-2 py-1 rounded-full font-medium capitalize border-0 outline-none cursor-pointer disabled:opacity-50 ${
-                        STATUS_STYLES[order.status] ||
-                        "bg-gray-100 text-gray-600"
-                      }`}
-                    >
-                      {/* an order still "transferred" (no longer offered) keeps showing it */}
-                      {(STATUSES.includes(order.status) ? STATUSES : [order.status, ...STATUSES]).map((s) => (
-                        <option key={s} value={s} disabled={!STATUSES.includes(s)}>
-                          {s === "packing" ? "sent to packing" : s}
-                        </option>
-                      ))}
-                    </select>
-                  </td>
-                </tr>
-                );
-              })}
-            </tbody>
-          </table>
 
-          {/* Pagination */}
-          {totalPages > 1 && (
-            <div className="px-5 py-3 border-t border-gray-100 bg-gray-50 flex items-center justify-between text-xs text-gray-500">
-              <span>
-                {(page - 1) * limit + 1}–{Math.min(page * limit, total)} of{" "}
-                {total}
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  onClick={() => setPage(page - 1)}
-                  disabled={page <= 1}
-                  className="px-2 py-1 hover:text-gray-900 disabled:text-gray-300 disabled:cursor-not-allowed"
-                >
-                  Previous
-                </button>
-                <button
-                  onClick={() => setPage(page + 1)}
-                  disabled={page >= totalPages}
-                  className="px-2 py-1 hover:text-gray-900 disabled:text-gray-300 disabled:cursor-not-allowed"
-                >
-                  Next
-                </button>
+        {!data ? (
+          <div className="divide-y divide-gray-100">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="px-4 py-4 flex gap-6 animate-pulse">
+                <div className="h-4 w-20 bg-gray-100 rounded" />
+                <div className="h-4 w-48 bg-gray-100 rounded" />
+                <div className="h-4 w-16 bg-gray-100 rounded ml-auto" />
               </div>
+            ))}
+          </div>
+        ) : orders.length === 0 ? (
+          <Empty icon={ClipboardList} title={filtered ? "No orders match" : "No orders yet"}>
+            {filtered && (
+              <button type="button" onClick={clearAll} className="underline underline-offset-2 hover:text-gray-900">Clear the filters</button>
+            )}
+          </Empty>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead className="bg-gray-50/80 border-b border-gray-100">
+                <tr>
+                  <th className={`${thCls} text-left`}>Order</th>
+                  <th className={`${thCls} text-left`}>Partner</th>
+                  <th className={`${thCls} text-left`}>Items</th>
+                  <th className={`${thCls} text-right`}>Total</th>
+                  <th className={`${thCls} text-left`}>Placed</th>
+                  <th className={`${thCls} text-left`}>Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {orders.map((o) => (
+                  <OrderRow key={o.id} o={o} busy={busyId === o.id} onOpen={() => router.push(`/panel/orders/${o.id}`)} onStatus={(s) => setOrderStatus(o, s)} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {data && pages > 1 && (
+          <div className="flex items-center justify-between px-4 py-3 border-t border-gray-100 text-[13px] text-gray-500">
+            <span className="tabular-nums">{(page - 1) * LIMIT + 1}–{Math.min(page * LIMIT, total)} of {total}</span>
+            <div className="flex items-center gap-2">
+              <Btn size="sm" icon={ChevronLeft} disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Btn>
+              <span className="tabular-nums">Page {page} of {pages}</span>
+              <Btn size="sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next <ChevronRight className="size-4" /></Btn>
             </div>
-          )}
-        </div>
-        </>
-      )}
+          </div>
+        )}
+      </div>
+
       {packingFor && (
         <PackerPicker
-          busy={updatingStatus === packingFor}
+          busy={busyId === packingFor.id}
           onCancel={() => setPackingFor(null)}
-          onConfirm={(packer) => handleStatusChange(packingFor, "packing", packer)}
+          onConfirm={(packer) => setOrderStatus(packingFor, "packing", packer)}
         />
       )}
+      {toast}
     </>
+  );
+}
+
+function OrderRow({ o, busy, onOpen, onStatus }) {
+  const by = PLACED_BY[o.placed_by];
+  const next = NEXT_ORDER_STATUS[o.status];
+  const items = o.item_count || 0;
+  const unpriced = items - (o.priced_count ?? 0);
+  return (
+    <tr onClick={onOpen} className="group cursor-pointer hover:bg-gray-50/70">
+      <td className="px-4 py-3 whitespace-nowrap" title={`Order ID ${o.id}`}>
+        {o.marg_order_no ? (
+          <span className="inline-flex items-center gap-1.5 font-semibold text-gray-900 tabular-nums">
+            #{o.marg_order_no}
+            {o.marg_changed_at && (
+              <span title="Changed after it was sent to Marg" className="text-amber-600"><TriangleAlert className="size-3.5" /></span>
+            )}
+          </span>
+        ) : (
+          <span className="text-[13px] text-gray-400">Not in Marg</span>
+        )}
+      </td>
+      <td className="px-4 py-3 max-w-72">
+        <div className="font-medium text-gray-900 truncate">{o.user_name || "No name"}</div>
+        <div className="flex items-center gap-1.5 text-[12px] text-gray-500 tabular-nums">
+          {o.user_phone}
+          {by && (
+            <span title={`${by.label}${o.placed_by_name ? `: ${o.placed_by_name}` : ""}`}
+              className={`inline-flex items-center gap-1 px-1.5 py-px rounded-full ring-1 ring-inset text-[11px] font-medium ${by.cls}`}>
+              <by.icon className="size-3" /> {o.placed_by_name || (o.placed_by === "staff" ? "Staff" : "Team")}
+            </span>
+          )}
+        </div>
+      </td>
+      <td className="px-4 py-3 whitespace-nowrap">
+        <span className="text-gray-700 tabular-nums">{items} item{items === 1 ? "" : "s"}</span>
+        {items > 0 && unpriced > 0 && (
+          <span title={`${o.priced_count ?? 0} of ${items} lines have a rate`}
+            className={`ml-2 inline-flex items-center gap-1 text-[12px] font-medium ${unpriced === items ? "text-gray-400" : "text-amber-700"}`}>
+            <CircleAlert className="size-3.5" /> {unpriced === items ? "no rates" : `${unpriced} unpriced`}
+          </span>
+        )}
+      </td>
+      <td className="px-4 py-3 text-right">
+        {o.order_total != null ? <Money v={o.order_total} className="font-medium text-gray-900" /> : <span className="text-gray-300">—</span>}
+      </td>
+      <td className="px-4 py-3 whitespace-nowrap text-gray-600" title={fmtWhen(o.created_at)}>{ago(o.created_at)}</td>
+      <td className="px-4 py-2.5" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-1.5">
+          <StatusBadge s={o.status} map={ORDER_STATUS} size="sm" />
+          {next && (
+            <button type="button" onClick={() => onStatus(next)} disabled={busy}
+              title={next === "packing" ? "Send to packing (asks who packs it)" : `Mark ${ORDER_STATUS[next].label.toLowerCase()}`}
+              className="inline-flex items-center gap-1 h-6 px-2 rounded-full text-[12px] font-medium text-gray-500 border border-dashed border-gray-300 opacity-0 group-hover:opacity-100 focus:opacity-100 hover:text-navy-900 hover:border-navy-700 transition-opacity disabled:opacity-40">
+              <ArrowRight className="size-3" /> {ORDER_STATUS[next].label}
+            </button>
+          )}
+        </div>
+      </td>
+    </tr>
   );
 }

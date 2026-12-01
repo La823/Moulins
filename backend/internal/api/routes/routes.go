@@ -371,6 +371,9 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	admin.HandleFunc("/cheques/bills/settings", chequeHandlers.BillChequeSettingsHandler(db)).Methods("GET")
 	admin.HandleFunc("/cheques/bills/settings", chequeHandlers.SetBillChequeSettingsHandler(db)).Methods("PUT")
 	admin.HandleFunc("/cheques/bills/cheque", chequeHandlers.MakeBillChequeHandler(db)).Methods("POST")
+	admin.HandleFunc("/cheques/months", chequeHandlers.MonthsHandler(db)).Methods("GET")
+	admin.HandleFunc("/cheques/accounts", chequeHandlers.AccountsHandler(db)).Methods("GET")
+	admin.HandleFunc("/cheques/account", chequeHandlers.AccountHandler(db)).Methods("GET")
 	admin.HandleFunc("/cheques/dues", chequeHandlers.DuesHandler(db)).Methods("GET")
 	// bank statements read each day from HDFC's statement emails
 	// AI calls: tokens, photo sizes, estimated cost (ai_usage)
@@ -865,6 +868,7 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	orderStaff.Use(middleware.RequirePermission(db, "orders_view", rdb))
 
 	orderStaff.HandleFunc("/orders", orders.ListAllOrdersHandler(db)).Methods("GET")
+	orderStaff.HandleFunc("/orders/summary", orders.OrdersSummaryHandler(db)).Methods("GET")
 	orderStaff.HandleFunc("/orders/{id}/whatsapp-message", orders.OrderWhatsAppMessageHandler(db)).Methods("GET")
 	orderStaff.HandleFunc("/orders/{id}/whatsapp-sent", orders.MarkOrderWhatsAppSentHandler(db)).Methods("POST")
 	orderStaff.HandleFunc("/orders/{id}/send-log", orders.OrderSendLogHandler(db)).Methods("GET")

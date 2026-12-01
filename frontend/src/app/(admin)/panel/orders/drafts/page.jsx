@@ -2,7 +2,11 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { ArrowLeft, FilePen, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import PageHeader, { bandBtn, bandGhostBtn } from "@/components/admin/ui/PageHeader";
+import { Btn, Empty, IconBtn, SearchBox, cardCls, thCls } from "@/components/admin/ui/kit";
 
 // Unfinished orders: staff orders being built on the new-order page that
 // haven't been placed yet. The new-order page saves them as it goes and
@@ -13,6 +17,7 @@ const when = (d) =>
   new Date(d).toLocaleString("en-IN", { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 
 export default function OrderDraftsPage() {
+  const router = useRouter();
   const [data, setData] = useState(null); // {list, at}
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
@@ -58,85 +63,75 @@ export default function OrderDraftsPage() {
 
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-        <div>
-          <h2 className="text-lg font-semibold text-gray-800">Unfinished Orders</h2>
-          <p className="text-xs text-gray-400 mt-0.5">
-            Orders being built for customers that haven&apos;t been placed yet. They save themselves while being built; placing one removes it from here.
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          {data && <span className="text-sm text-gray-400">{data.list.length} unfinished</span>}
-          <Link href="/panel/orders" className="px-3 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50">
-            All orders
-          </Link>
-          <Link href="/panel/orders/new" className="px-3 py-1.5 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800">
-            Create Order
-          </Link>
-        </div>
-      </div>
+      <PageHeader
+        icon={FilePen}
+        above={<Link href="/panel/orders" className="inline-flex items-center gap-1 text-[13px] text-white/60 hover:text-white"><ArrowLeft className="size-3.5" /> All orders</Link>}
+        title="Unfinished orders"
+        subtitle="Orders being built for customers that haven't been placed yet. They save themselves as they're built; placing one takes it off this list."
+        actions={
+          <>
+            <button type="button" onClick={() => setReload((n) => n + 1)} className={bandGhostBtn(false)}>
+              <RefreshCw className="size-4" /> Refresh
+            </button>
+            <button type="button" onClick={() => router.push("/panel/orders/new")} className={bandBtn(false)}>
+              <Plus className="size-4" /> Create order
+            </button>
+          </>
+        }
+      />
 
-      {error && <p className="text-sm text-red-600 mb-4">{error}</p>}
+      {error && <p className="mb-4 px-4 py-3 rounded-xl bg-red-50 ring-1 ring-inset ring-red-200 text-[14px] text-red-700">{error}</p>}
 
-      <div className="bg-white border border-gray-200 rounded-xl">
-        <div className="p-4 border-b border-gray-100 flex flex-wrap items-center gap-3">
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search customer, phone or staff name"
-            className="w-full max-w-sm px-3 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-1 focus:ring-gray-400"
-          />
-          <button onClick={() => setReload((n) => n + 1)} className="text-sm text-gray-500 hover:text-gray-800">
-            Refresh
-          </button>
+      <div className={cardCls}>
+        <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-center gap-2.5">
+          <SearchBox value={search} onChange={setSearch} placeholder="Search customer, phone or staff name" className="w-full sm:w-96" />
+          {data && <span className="ml-auto text-[13px] text-gray-500 tabular-nums">{data.list.length} unfinished</span>}
         </div>
 
         {!data ? (
-          <p className="p-8 text-center text-sm text-gray-400 animate-pulse">Loading…</p>
+          <div className="divide-y divide-gray-100">
+            {Array.from({ length: 4 }).map((_, i) => (
+              <div key={i} className="px-4 py-4 flex gap-6 animate-pulse">
+                <div className="h-4 w-48 bg-gray-100 rounded" />
+                <div className="h-4 w-24 bg-gray-100 rounded ml-auto" />
+              </div>
+            ))}
+          </div>
         ) : list.length === 0 ? (
-          <p className="p-8 text-center text-sm text-gray-400">
-            {data.list.length ? "No unfinished orders match." : "No unfinished orders — every order started has been placed or discarded."}
-          </p>
+          <Empty icon={FilePen} title={data.list.length ? "No unfinished orders match" : "No unfinished orders"}>
+            {data.list.length ? "Try another name." : "Every order started has been placed or discarded."}
+          </Empty>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead className="text-xs text-gray-500 bg-gray-50">
+            <table className="w-full">
+              <thead className="bg-gray-50/80 border-b border-gray-100">
                 <tr>
-                  <th className="text-left font-medium px-4 py-2">Customer</th>
-                  <th className="text-right font-medium px-4 py-2">Items</th>
-                  <th className="text-left font-medium px-4 py-2">Started</th>
-                  <th className="text-left font-medium px-4 py-2">Last changed</th>
-                  <th className="px-4 py-2"></th>
+                  <th className={`${thCls} text-left`}>Customer</th>
+                  <th className={`${thCls} text-right`}>Items</th>
+                  <th className={`${thCls} text-left`}>Started</th>
+                  <th className={`${thCls} text-left`}>Last changed</th>
+                  <th className="w-40"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {list.map((d) => (
-                  <tr key={d.id} className="hover:bg-gray-50 align-top">
+                  <tr key={d.id} className="hover:bg-gray-50/70">
                     <td className="px-4 py-3">
                       <div className="text-gray-900 font-medium">{d.customer_name || (d.customer_id ? "Unnamed" : "No customer yet")}</div>
-                      {d.customer_phone && <div className="text-xs text-gray-400">{d.customer_phone}</div>}
+                      {d.customer_phone && <div className="text-[12px] text-gray-500 tabular-nums">{d.customer_phone}</div>}
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums text-gray-700">{d.item_count}</td>
-                    <td className="px-4 py-3 text-gray-700">
-                      <div>{d.created_by || "staff"}</div>
-                      <div className="text-xs text-gray-400">{when(d.created_at)}</div>
+                    <td className="px-4 py-3 text-gray-700" title={when(d.created_at)}>
+                      {d.created_by || "staff"}
                     </td>
-                    <td className="px-4 py-3 text-gray-700">
-                      <div>
-                        {d.updated_by || d.created_by || "staff"} · {ago(d.updated_at)}
+                    <td className="px-4 py-3 text-gray-700" title={when(d.updated_at)}>
+                      {d.updated_by || d.created_by || "staff"} <span className="text-gray-500">· {ago(d.updated_at)}</span>
+                    </td>
+                    <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        <Btn size="sm" variant="primary" icon={Play} onClick={() => router.push(`/panel/orders/new?draft=${d.id}`)}>Continue</Btn>
+                        <IconBtn icon={Trash2} tone="red" label="Discard this unfinished order" onClick={() => discard(d)} />
                       </div>
-                      <div className="text-xs text-gray-400">{when(d.updated_at)}</div>
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <Link
-                        href={`/panel/orders/new?draft=${d.id}`}
-                        className="px-3 py-1.5 bg-gray-900 text-white rounded-lg text-xs font-medium hover:bg-gray-800"
-                      >
-                        Continue
-                      </Link>
-                      <button onClick={() => discard(d)} className="ml-2 px-3 py-1.5 border border-gray-300 rounded-lg text-xs text-gray-600 hover:bg-white">
-                        Discard
-                      </button>
                     </td>
                   </tr>
                 ))}

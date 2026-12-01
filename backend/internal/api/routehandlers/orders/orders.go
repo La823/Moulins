@@ -757,10 +757,24 @@ func ListAllOrdersHandler(db *pgxpool.Pool) http.HandlerFunc {
 		}
 		offset := (page - 1) * limit
 
+		q := r.URL.Query()
 		filters := models.OrderFilters{
-			Status: r.URL.Query().Get("status"),
-			Search: r.URL.Query().Get("search"),
-			Sort:   r.URL.Query().Get("sort"),
+			Status: q.Get("status"),
+			Search: strings.TrimSpace(q.Get("search")),
+			Sort:   q.Get("sort"),
+			From:   q.Get("from"),
+			To:     q.Get("to"),
+			Flag:   q.Get("flag"),
+		}
+		for _, d := range []string{filters.From, filters.To} {
+			if _, err := time.Parse("2006-01-02", d); d != "" && err != nil {
+				http.Error(w, "dates are YYYY-MM-DD", http.StatusBadRequest)
+				return
+			}
+		}
+		if filters.Flag != "" && filters.Flag != "rates_missing" && filters.Flag != "not_in_marg" {
+			http.Error(w, "unknown flag", http.StatusBadRequest)
+			return
 		}
 
 		orders, total, err := models.GetAllOrders(r.Context(), db, limit, offset, filters)
@@ -780,6 +794,22 @@ func ListAllOrdersHandler(db *pgxpool.Pool) http.HandlerFunc {
 			"limit":       limit,
 			"total_pages": totalPages,
 		})
+	}
+}
+
+// GET /admin/orders/summary — the order list's header: counts per status,
+// open orders with a line still unpriced, orders not yet in Marg, and today's
+// orders.
+func OrdersSummaryHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s, err := models.GetOrdersSummary(r.Context(), db)
+		if err != nil {
+			log.Printf("orders summary: %v", err)
+			http.Error(w, "could not load the summary", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(s)
 	}
 }
 
