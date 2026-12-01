@@ -14,7 +14,7 @@ import {
 import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
 import {
-  Btn, DueText, Empty, InfoTip, METHODS, Money, SearchBox, Segmented, StatCard, StatusBadge, cardCls, thCls,
+  Btn, DueText, Empty, InfoTip, METHODS, Money, PAY_STATES, billPayState, SearchBox, Segmented, StatCard, StatusBadge, cardCls, thCls,
 } from "@/components/admin/cheques/ui";
 import { fmtDate, fmtDateLong, inr, inrShort, today } from "@/lib/format";
 import { FYSelect } from "./Months";
@@ -38,12 +38,12 @@ function CheckBadge({ a }) {
   );
 }
 
-export default function AccountsView({ say, refresh, onOpen }) {
+export default function AccountsView({ say, refresh, onOpen, initialOpen }) {
   const [fy, setFy] = useState("");
   const [data, setData] = useState(null);
   const [q, setQ] = useState("");
   const [show, setShow] = useState("all");
-  const [open, setOpen] = useState(null); // the supplier key shown
+  const [open, setOpen] = useState(initialOpen || null); // the supplier key shown
 
   useEffect(() => {
     let off = false;
@@ -203,7 +203,7 @@ function BillsAndCheques({ d, onOpen }) {
               const note = b.kind === "debit_note";
               const left = Math.max(0, Math.abs(b.total) - b.used);
               return (
-                <tr key={b.invoice_key} className={note ? "bg-emerald-50/40" : "hover:bg-gray-50/60"}>
+                <tr key={b.invoice_key} className={note ? "bg-emerald-50/40" : PAY_STATES[billPayState(b.payments, left)].row}>
                   <td className="px-4 py-3 whitespace-nowrap text-gray-600 tabular-nums" title={fmtDateLong(b.bill_date)}>{fmtDate(b.bill_date)}</td>
                   <td className="px-4 py-3 whitespace-nowrap" title={b.marg_no ? `Marg ${b.marg_no}` : ""}>
                     {note ? (

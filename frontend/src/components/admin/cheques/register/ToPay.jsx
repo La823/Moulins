@@ -11,22 +11,27 @@
 import { Fragment, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
-  ArrowDown, ArrowUp, ArrowUpDown, Banknote, CalendarDays, CalendarRange, Check, CircleAlert, CircleCheck, CircleDashed, FileCheck2, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Factory,
+  ArrowDown, ArrowUp, ArrowUpDown, Banknote, BookOpen, CalendarDays, CalendarRange, Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Factory,
   FileMinus, Landmark, Layers, PenLine, Plus, Receipt, SlidersHorizontal, X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
 import { PAY_KEY, isNote, outstanding } from "@/components/admin/cheques/InvoicePicker";
 import {
-  Btn, Chip, DateField, DateRangeButton, DueText, Empty, InfoTip, METHODS, Money, Popover, STATUS, STATUS_KEYS, SearchBox, Segmented, StatusBadge,
+  Btn, Chip, DateField, DateRangeButton, DueText, PAY_STATES, PayStateBadge, billPayState, Empty, InfoTip, METHODS, Money, Popover, SearchBox, Segmented, StatusBadge,
   cardCls, inputCls, smallInputCls, thCls,
 } from "@/components/admin/cheques/ui";
 import { addDays, fmtDate, fmtDateLong, inr, today } from "@/lib/chequeFormat";
 
-export const NO_FILTERS = { supplier: "", from: "", to: "", due: "", min: "", max: "", status: "", bank: "" };
+export const NO_FILTERS = { supplier: "", from: "", to: "", due: "", min: "", max: "", pay: "", bank: "" };
+// the payment-status pills over the bill list, in order
+const PAY_FILTERS = ["unpaid", "part", "queued", "given", "initiated", "paid"];
+// the ones a "To pay" list can hold, and the ones a "Paid" list can
+const IN_UNPAID = ["unpaid", "part", "queued"];
+const IN_PAID = ["given", "initiated", "paid"];
 const DUE_OPTS = [["overdue", "Overdue"], ["7", "Due in 7 days"], ["15", "Due in 15 days"], ["30", "Due in 30 days"], ["later", "Due after 30 days"]];
 
-export default function ToPayTab({ view, setView, intent, counter, openCounter, setCounter, say, changed, refresh, onOpen, onRecord }) {
+export default function ToPayTab({ view, setView, intent, counter, openCounter, setCounter, say, changed, refresh, onOpen, onRecord, onOpenAccount }) {
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
   const [older, setOlder] = useState(false);
@@ -51,7 +56,7 @@ export default function ToPayTab({ view, setView, intent, counter, openCounter, 
           say={say} changed={changed} refresh={refresh} onOpen={onOpen}
         />
       ) : (
-        <SupplierView q={q} older={older} onFrom={setFrom} counter={counter} openCounter={openCounter} say={say} changed={changed} refresh={refresh} onRecord={onRecord} />
+        <SupplierView q={q} older={older} onFrom={setFrom} counter={counter} openCounter={openCounter} say={say} changed={changed} refresh={refresh} onRecord={onRecord} onOpenAccount={onOpenAccount} />
       )}
     </div>
   );
@@ -118,9 +123,7 @@ function filterBills(list, f, now) {
       if (["7", "15", "30"].includes(f.due) && !(b.due_on >= now && b.due_on < addDays(now, Number(f.due)))) return false;
       if (f.due === "later" && !(b.due_on >= addDays(now, 30))) return false;
     }
-    if (f.status === "none" && b.payments.length) return false;
-    if (f.status === "part" && !(b.payments.length && b.remaining > 0.5)) return false;
-    if (f.status && !["none", "part"].includes(f.status) && !b.payments.some((x) => x.status === f.status)) return false;
+    if (f.pay && billPayState(b.payments, b.remaining) !== f.pay) return false;
     if (f.bank && !b.payments.some((x) => x.bank === f.bank)) return false;
     return true;
   });
@@ -185,6 +188,17 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
   const bankNames = [...new Set(all.flatMap((b) => b.payments.map((x) => x.bank)).filter(Boolean))].sort();
   // by month: newest month first, each with its count and totals
   const bills = sortBills(filterBills(all, f, now), byMonth && sort.key !== "date" ? { key: "date", dir: -1 } : sort);
+  // how many bills in each payment status, under the other filters
+  const payCounts = {};
+  for (const b of filterBills(all, { ...f, pay: "" }, now)) {
+    const k = billPayState(b.payments, b.remaining);
+    payCounts[k] = (payCounts[k] || 0) + 1;
+  }
+  // a status the current list can't hold switches it to All
+  const pickPay = (k) => {
+    if (k && ((show === "unpaid" && !IN_UNPAID.includes(k)) || (show === "paid" && !IN_PAID.includes(k)))) setShow("");
+    put("pay", f.pay === k ? "" : k);
+  };
   const monthTotals = {};
   if (byMonth)
     for (const b of bills) {
@@ -201,7 +215,6 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
     f.supplier && ["supplier", f.supplier],
     f.due && ["due", DUE_OPTS.find(([k]) => k === f.due)?.[1]],
     (f.min || f.max) && ["amount", `₹${f.min || "0"} – ${f.max ? "₹" + f.max : "any"}`, () => setF((x) => ({ ...x, min: "", max: "" }))],
-    f.status && ["status", f.status === "none" ? "No cheque" : f.status === "part" ? "Part paid" : STATUS[f.status]?.label],
     f.bank && ["bank", f.bank],
   ].filter(Boolean);
   const moreOn = chips.length;
@@ -282,14 +295,6 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                 <input value={f.max} onChange={(e) => put("max", e.target.value)} placeholder="Max" inputMode="decimal" className={inputCls} />
               </div>
             </FilterRow>
-            <FilterRow label="Cheque">
-              <select value={f.status} onChange={(e) => put("status", e.target.value)} className={inputCls}>
-                <option value="">Any</option>
-                <option value="none">No cheque</option>
-                <option value="part">Part paid</option>
-                {STATUS_KEYS.filter((k) => k !== "cancelled").map((k) => <option key={k} value={k}>{STATUS[k].label}</option>)}
-              </select>
-            </FilterRow>
             {bankNames.length > 0 && (
               <FilterRow label="Bank">
                 <select value={f.bank} onChange={(e) => put("bank", e.target.value)} className={inputCls}>
@@ -303,7 +308,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
         {chips.map(([k, l, clear]) => (
           <Chip key={k} onRemove={clear || (() => put(k, ""))}>{l}</Chip>
         ))}
-        {(moreOn > 0 || f.from || f.to || sort.key) && (
+        {(moreOn > 0 || f.pay || f.from || f.to || sort.key) && (
           <button type="button" onClick={() => { setF(NO_FILTERS); setSort({ key: "", dir: 1 }); }} className="text-[13px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1">
             <X className="size-3.5" /> Reset
           </button>
@@ -314,6 +319,25 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
             {unpaidTotal > 0.5 && <> · to pay <Money v={unpaidTotal} strong className="text-gray-900" /></>}
           </div>
         )}
+      </div>
+
+      {/* filter by where each bill stands: the same colours as the rows */}
+      <div className="px-4 py-2.5 border-b border-gray-100 flex flex-wrap items-center gap-1.5">
+        <button type="button" onClick={() => pickPay("")}
+          className={`h-8 inline-flex items-center gap-1.5 px-3 rounded-full text-[13px] font-medium border transition-colors ${!f.pay ? "bg-navy-900 text-white border-navy-900" : "bg-white border-gray-200 text-gray-600 hover:border-gray-400"}`}>
+          All statuses
+        </button>
+        {PAY_FILTERS.map((k) => {
+          const S = PAY_STATES[k], on = f.pay === k, n = payCounts[k] || 0;
+          return (
+            <button key={k} type="button" onClick={() => pickPay(k)}
+              title={show && !(show === "unpaid" ? IN_UNPAID : IN_PAID).includes(k) ? "Switches the list to All bills" : undefined}
+              className={`h-8 inline-flex items-center gap-1.5 px-3 rounded-full text-[13px] font-medium ring-1 ring-inset transition-all ${on ? `${S.cls} ring-2` : "bg-white text-gray-600 ring-gray-200 hover:ring-gray-400"}`}>
+              <S.icon className="size-3.5" /> {S.label}
+              <span className={`tabular-nums ${on ? "opacity-70" : "text-gray-400"}`}>{n}</span>
+            </button>
+          );
+        })}
       </div>
 
       {!data ? (
@@ -356,7 +380,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                       </td>
                     </tr>
                   )}
-                  <tr className="hover:bg-gray-50/60">
+                  <tr className={PAY_STATES[billPayState(b.payments, b.remaining)].row}>
                     <td className="px-4 py-3 whitespace-nowrap text-gray-600 tabular-nums" title={fmtDateLong(b.bill_date)}>{fmtDate(b.bill_date)}</td>
                     <td className="px-4 py-3 text-gray-900 font-medium">{b.supplier}</td>
                     <td className="px-4 py-3 whitespace-nowrap text-gray-700 tabular-nums" title={b.marg_no ? `Marg ${b.marg_no}` : ""}>{b.supplier_bill_no || b.marg_no || "—"}</td>
@@ -365,7 +389,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                       {b.used > 0.5 && open && <div className="text-[12px] text-amber-700 tabular-nums">{inr(b.remaining)} left</div>}
                     </td>
                     <td className="px-4 py-3">{open ? <DueText due={b.due_on} now={now} /> : <span className="text-gray-300">—</span>}</td>
-                    <td className="px-4 py-3"><PayState b={b} /></td>
+                    <td className="px-4 py-3"><PayStateBadge state={billPayState(b.payments, b.remaining)} /></td>
                     <td className="px-4 py-2.5">
                       <div className="flex flex-col items-start gap-1.5">
                         {b.payments.map((x) => (
@@ -414,12 +438,12 @@ function FilterRow({ label, children }) {
 
 // ---- by supplier ----------------------------------------------------------------------
 
-function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, refresh, onRecord }) {
+function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, refresh, onRecord, onOpenAccount }) {
   const router = useRouter();
   const [data, setData] = useState(null);
   // ticked invoices and notes, across any number of suppliers (invoice keys are unique)
   const [picked, setPicked] = useState({});
-  const [closed, setClosed] = useState({}); // suppliers folded away
+  const [opened, setOpened] = useState({}); // suppliers opened (each starts closed: a summary row)
   const [ask, setAsk] = useState(null); // a schedule cheque waiting for OK: { s, sel, upto }
   const [queueing, setQueueing] = useState(false);
 
@@ -516,7 +540,7 @@ function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, re
   };
 
   if (!data) return <div className="p-10"><Loader /></div>;
-  const allClosed = dues.length > 0 && dues.every((s) => closed[keyOf(s)]);
+  const allOpen = dues.length > 0 && dues.every((s) => opened[keyOf(s)]);
 
   return (
     <div className="pb-24">
@@ -536,9 +560,9 @@ function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, re
               Marg purchase bills not yet fully paid, and debit notes not yet taken off a cheque. Due = bill date + the supplier&apos;s credit period.
               Tick bills (and notes) to make one cheque per supplier.
             </InfoTip>
-            <button type="button" onClick={() => setClosed(allClosed ? {} : Object.fromEntries(dues.map((s) => [keyOf(s), true])))}
+            <button type="button" onClick={() => setOpened(allOpen ? {} : Object.fromEntries(dues.map((s) => [keyOf(s), true])))}
               className="ml-auto inline-flex items-center gap-1 hover:text-gray-900">
-              {allClosed ? <><ChevronsUpDown className="size-4" /> Expand all</> : <><ChevronsDownUp className="size-4" /> Collapse all</>}
+              {allOpen ? <><ChevronsDownUp className="size-4" /> Close all</> : <><ChevronsUpDown className="size-4" /> Open all</>}
             </button>
           </div>
           {dues.map((s) => {
@@ -546,25 +570,30 @@ function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, re
             const rows = [...s.invoices, ...s.notes];
             const on = rows.filter((v) => picked[v.invoice_key]).length;
             const allOn = s.invoices.length > 0 && s.invoices.every((v) => picked[v.invoice_key]);
-            const isClosed = closed[k];
+            const isClosed = !opened[k];
+            const flip = () => setOpened((o) => ({ ...o, [k]: !o[k] }));
             return (
               <div key={k} className={`rounded-xl border transition-colors ${on ? "border-indigo-300 ring-1 ring-indigo-200" : "border-gray-200"}`}>
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 bg-gray-50/80 rounded-t-xl">
-                  <input type="checkbox" checked={allOn} onChange={() => toggle(s.invoices, !allOn)} className="size-4 accent-indigo-600" aria-label={`Tick all of ${s.name}'s bills`} />
-                  <button type="button" onClick={() => setClosed((c) => ({ ...c, [k]: !c[k] }))} className="inline-flex items-center gap-1.5 text-left">
+                {/* the summary row: a dropdown that opens the bills and the ledger check */}
+                <div onClick={flip} title={isClosed ? "Show the bills and the check against Marg's ledger" : undefined}
+                  className={`flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5 bg-gray-50/80 cursor-pointer hover:bg-gray-100/70 ${isClosed ? "rounded-xl" : "rounded-t-xl"}`}>
+                  <input type="checkbox" checked={allOn} onChange={() => toggle(s.invoices, !allOn)} onClick={(e) => e.stopPropagation()} className="size-4 accent-indigo-600" aria-label={`Tick all of ${s.name}'s bills`} />
+                  <button type="button" onClick={(e) => { e.stopPropagation(); flip(); }} aria-expanded={!isClosed} className="inline-flex items-center gap-1.5 text-left">
                     {isClosed ? <ChevronRight className="size-4 text-gray-400" /> : <ChevronDown className="size-4 text-gray-400" />}
                     <span className="text-[15px] font-semibold text-gray-900">{s.name}</span>
                   </button>
-                  <InfoTip>
+                  <span onClick={(e) => e.stopPropagation()}><InfoTip>
                     {s.manufacturer_code || "Not linked to a manufacturer"} · {s.credit_days != null ? `${s.credit_days} days credit${s.credit_default ? " (default — set one in Suppliers)" : ""}` : "no credit period set"}
                     {" · "}{s.invoices.length} bill{s.invoices.length === 1 ? "" : "s"}{s.notes.length ? `, ${s.notes.length} debit note${s.notes.length > 1 ? "s" : ""}` : ""}
-                  </InfoTip>
+                  </InfoTip></span>
+                  <span className="text-[12px] text-gray-500 tabular-nums">{s.invoices.length} bill{s.invoices.length === 1 ? "" : "s"}</span>
                   <span className="ml-auto flex items-center gap-3 text-[13px]">
                     {s.overdue > 0 && <span className="text-red-600 font-medium tabular-nums">{inr(s.overdue)} overdue</span>}
                     {s.credits > 0 && <span className="text-emerald-700 tabular-nums" title="Unused debit notes">−{inr(s.credits)} notes</span>}
                     <Money v={s.balance} strong className="text-[15px] text-gray-900" />
                   </span>
                 </div>
+                {!isClosed && <LedgerStrip k={supplierKey(s)} onOpenAccount={onOpenAccount} />}
                 {!isClosed && (
                   <table className="w-full">
                     <thead>
@@ -805,30 +834,6 @@ function ConfirmQueue({ ask, counter, busy, onCancel, onOk }) {
   );
 }
 
-// Where a bill stands: unpaid, part paid, its cheque in the print queue or
-// given out, or paid (by cheque cleared, or cash, NEFT, UPI…).
-const PAY_STATES = {
-  unpaid: { label: "Unpaid", icon: CircleDashed, cls: "bg-gray-100 text-gray-600 ring-gray-200" },
-  part: { label: "Part paid", icon: CircleAlert, cls: "bg-amber-50 text-amber-800 ring-amber-200" },
-  queued: { label: "In print queue", icon: Layers, cls: "bg-slate-100 text-slate-700 ring-slate-300/60" },
-  given: { label: "Cheque given", icon: FileCheck2, cls: "bg-blue-50 text-blue-700 ring-blue-200" },
-  paid: { label: "Paid", icon: CircleCheck, cls: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
-};
-function PayState({ b }) {
-  const ps = b.payments;
-  const k = !ps.length ? (b.remaining > 0.5 ? "unpaid" : "paid")
-    : b.remaining > 0.5 ? "part"
-    : ps.some((x) => x.status === "queued") ? "queued"
-    : ps.some((x) => x.method === "cheque" && x.status !== "cleared") ? "given"
-    : "paid";
-  const S = PAY_STATES[k];
-  return (
-    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full ring-1 ring-inset text-[12px] font-medium whitespace-nowrap ${S.cls}`}>
-      <S.icon className="size-3.5" /> {S.label}
-    </span>
-  );
-}
-
 // A bill paid another way than by cheque — cash, NEFT, RTGS, IMPS, UPI or
 // other: recorded in the register as paid, against this bill.
 const OTHER_METHODS = Object.entries(METHODS).filter(([k]) => k !== "cheque");
@@ -910,5 +915,70 @@ function PaidBy({ b, say, changed }) {
         </div>
       )}
     </Popover>
+  );
+}
+
+// a supplier's key, as the accounts endpoint takes it
+const supplierKey = (s) => (s.manufacturer_id ? "m:" + s.manufacturer_id : "p:" + ((s.invoices[0] || s.notes[0])?.party_code || ""));
+
+// Inside an opened supplier: what we owe them by Marg's ledger and by the
+// register (all time, to the last Day Book upload), the year's payments both
+// ways, how many payments need checking, and the way to the full check.
+function LedgerStrip({ k, onOpenAccount }) {
+  const [d, setD] = useState(null);
+  const [failed, setFailed] = useState("");
+  useEffect(() => {
+    let off = false;
+    apiFetch(`/admin/cheques/account?key=${encodeURIComponent(k)}`)
+      .then((x) => !off && setD(x))
+      .catch((e) => !off && setFailed(e.message || "Could not load the ledger"));
+    return () => {
+      off = true;
+    };
+  }, [k]);
+
+  const box = "px-4 py-3 border-b border-gray-100 bg-white";
+  if (failed) return <div className={`${box} text-[13px] text-gray-500 flex items-center gap-2`}><BookOpen className="size-4 text-gray-400" /> {failed}</div>;
+  if (!d)
+    return (
+      <div className={`${box} flex items-center gap-6 animate-pulse`}>
+        <div className="h-4 w-40 bg-gray-100 rounded" />
+        <div className="h-4 w-56 bg-gray-100 rounded" />
+        <div className="h-4 w-32 bg-gray-100 rounded" />
+      </div>
+    );
+  if (d.marg_owed == null)
+    return <div className={`${box} text-[13px] text-gray-500 flex items-center gap-2`}><BookOpen className="size-4 text-gray-400" /> No lines for them in Marg&apos;s Day Book yet.</div>;
+
+  const diff = d.ours_owed - d.marg_owed;
+  const issues = d.payments_list.filter((p) => p.match === "not_in_marg" || p.match === "amount_differs").length + d.marg_only.length;
+  const paidDiff = d.marg_to_end == null ? null : d.ours_to_end - d.marg_to_end;
+  return (
+    <div className={`${box} flex flex-wrap items-center gap-x-6 gap-y-2 text-[13px]`}>
+      <span className="inline-flex items-center gap-1.5 font-semibold text-gray-900">
+        <BookOpen className="size-4 text-navy-700" /> Against Marg&apos;s ledger
+        <span className="font-normal text-gray-500">to {fmtDate(d.compare_to)}</span>
+      </span>
+      <span className="tabular-nums">
+        <span className="text-gray-500">We owe — Marg </span><Money v={d.marg_owed} className="font-medium text-gray-900" />
+        <span className="text-gray-500"> · register </span><Money v={d.ours_owed} className="font-medium text-gray-900" />
+      </span>
+      {Math.abs(diff) < 1 ? (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 font-medium">Balances match</span>
+      ) : (
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200 font-medium tabular-nums">
+          {inr(Math.abs(diff))} {diff > 0 ? "more owed in the register" : "more owed in Marg"}
+        </span>
+      )}
+      {paidDiff != null && (
+        <span className="tabular-nums text-gray-600" title="Payments this financial year, to the last Day Book upload">
+          Paid this year — Marg {inr(d.marg_to_end)} · register {inr(d.ours_to_end)}
+        </span>
+      )}
+      <span className="ml-auto flex items-center gap-3">
+        {issues > 0 && <span className="text-red-600 font-medium">{issues} payment{issues === 1 ? "" : "s"} to check</span>}
+        <Btn size="sm" onClick={() => onOpenAccount(k)}>Full check <ChevronRight className="size-4" /></Btn>
+      </span>
+    </div>
   );
 }

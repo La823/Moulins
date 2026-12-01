@@ -40,6 +40,7 @@ export default function ChequeRegisterPage() {
   const [counter, setCounter] = useState(null); // the bill list's bank + next cheque no.
   const [counterEdit, setCounterEdit] = useState(null);
   const [stats, setStats] = useState(null);
+  const [account, setAccount] = useState({ n: 0, key: null }); // a supplier to open in Suppliers › Accounts
   const [toast, say] = useToast();
   const changed = useCallback(() => setRefresh((n) => n + 1), []);
   const close = useCallback(() => setEditing(null), []);
@@ -102,10 +103,14 @@ export default function ChequeRegisterPage() {
         <ToPayTab
           view={view} setView={setView} intent={intent} counter={counter} setCounter={setCounter} openCounter={setCounterEdit}
           say={say} changed={changed} refresh={refresh} onOpen={(id) => setEditing({ id })} onRecord={(draft) => setEditing({ draft })}
+          onOpenAccount={(key) => {
+            setAccount((a) => ({ n: a.n + 1, key }));
+            setTab("suppliers");
+          }}
         />
       )}
       {tab === "payments" && <PaymentsTab key={intent.n} intent={intent} refresh={refresh} onOpen={(id) => setEditing({ id })} say={say} changed={changed} />}
-      {tab === "suppliers" && <SuppliersArea say={say} refresh={refresh} onOpen={(id) => setEditing({ id })} />}
+      {tab === "suppliers" && <SuppliersArea key={account.n} openKey={account.key} say={say} refresh={refresh} onOpen={(id) => setEditing({ id })} />}
       {tab === "months" && (
         <MonthsTab
           say={say} refresh={refresh}
@@ -138,12 +143,12 @@ export default function ChequeRegisterPage() {
 
 // Suppliers: each supplier's account (bills, cheques, the check against
 // Marg), and the settings behind them (credit periods, Marg links).
-function SuppliersArea({ say, refresh, onOpen }) {
+function SuppliersArea({ say, refresh, onOpen, openKey }) {
   const [view, setView] = useState("accounts");
   return (
     <div className="space-y-4">
       <Segmented value={view} onChange={setView} options={[["accounts", "Accounts", null, Scale], ["settings", "Credit & Marg links", null, Settings2]]} />
-      {view === "accounts" ? <AccountsView say={say} refresh={refresh} onOpen={onOpen} /> : <SuppliersTab say={say} />}
+      {view === "accounts" ? <AccountsView say={say} refresh={refresh} onOpen={onOpen} initialOpen={openKey} /> : <SuppliersTab say={say} />}
     </div>
   );
 }

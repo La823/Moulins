@@ -31,12 +31,14 @@ type Bill struct {
 // Bills lists purchase bills dated on or after `from` (all with older):
 // show "unpaid" (soonest due first), "paid" or "" for all (newest first).
 func Bills(ctx context.Context, db *pgxpool.Pool, from string, older bool, show, search string) ([]Bill, error) {
+	// A bill whose cheque is only queued (not printed yet) is still to pay:
+	// it stays in the "unpaid" list, its cheque showing as in the queue.
 	cond := "true"
 	switch show {
 	case "unpaid":
-		cond = "i.total - " + usedSQL + " > 0.5"
+		cond = "i.total - " + usedNotQueuedSQL + " > 0.5"
 	case "paid":
-		cond = "i.total - " + usedSQL + " <= 0.5"
+		cond = "i.total - " + usedNotQueuedSQL + " <= 0.5"
 	}
 	rows, err := db.Query(ctx, `
 		SELECT `+invoiceColumns+`, COALESCE(pc.list, '[]'::json)
@@ -76,6 +78,11 @@ func Bills(ctx context.Context, db *pgxpool.Pool, from string, older bool, show,
 	}
 	return out, rows.Err()
 }
+
+// usedNotQueuedSQL is usedSQL leaving out cheques still in the print queue.
+const usedNotQueuedSQL = `COALESCE((SELECT ABS(SUM(a.amount)) FROM supplier_payment_invoices a
+	JOIN supplier_payments sp ON sp.id = a.payment_id
+	WHERE a.invoice_key = i.invoice_key AND sp.status NOT IN ('cancelled', 'queued')), 0)`
 
 func billOrder(show string) string {
 	if show == "unpaid" {

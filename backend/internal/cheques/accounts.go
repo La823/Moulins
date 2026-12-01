@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -167,14 +168,13 @@ type SupplierAccount struct {
 	BillsToEnd  float64  `json:"bills_to_end"` // our bills from them up to then
 }
 
-type acctAgg struct {
-	n       int
-	a, b, c float64
-	last    *string
-}
-
 // Accounts lists every supplier with a bill or a payment in the year.
 func Accounts(ctx context.Context, db *pgxpool.Pool, fy string) ([]SupplierAccount, string, error) {
+	return accounts(ctx, db, fy, "")
+}
+
+// accounts is Accounts, for one supplier only when `only` is a key.
+func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]SupplierAccount, string, error) {
 	from, to, err := FYRange(fy)
 	if err != nil {
 		return nil, "", err
@@ -184,6 +184,129 @@ func Accounts(ctx context.Context, db *pgxpool.Pool, fy string) ([]SupplierAccou
 	if end != "" && end < cmpTo {
 		cmpTo = end
 	}
+	// The four reads don't depend on each other: each pays a round trip to
+	// the database, so they run side by side and are merged after.
+	type billRow struct {
+		k, name                     string
+		code                        *string
+		n                           int
+		total, notes, unpaid, toEnd float64
+	}
+	type payRow struct {
+		k, payee     string
+		n            int
+		total, toEnd float64
+		last         *string
+	}
+	type margRow struct {
+		k            string
+		paid, bought float64
+	}
+	type nameRow struct {
+		k, name string
+		code    *string
+		codes   []string
+	}
+	var bills []billRow
+	var pays []payRow
+	var margs []margRow
+	var names []nameRow
+	err = parallel(
+		func() error { // bills: the year's, and those up to the comparison date
+			rows, err := db.Query(ctx, `
+				SELECT `+billKeySQL+`, `+supplierNameSQL+`, m.code,
+					COUNT(*) FILTER (WHERE i.kind = 'invoice'),
+					COALESCE(SUM(i.total) FILTER (WHERE i.kind = 'invoice'), 0)::float8,
+					COALESCE(SUM(ABS(i.total)) FILTER (WHERE i.kind = 'debit_note'), 0)::float8,
+					COALESCE(SUM(GREATEST(i.total - `+usedSQL+`, 0)) FILTER (WHERE i.kind = 'invoice'), 0)::float8,
+					COALESCE(SUM(i.total) FILTER (WHERE i.kind = 'invoice' AND i.bill_date <= $3::date), 0)::float8
+				FROM v_purchase_invoices i `+invSupplierSQL+`
+				WHERE i.bill_date BETWEEN $1::date AND $2::date AND ($4 = '' OR `+billKeySQL+` = $4)
+				GROUP BY 1, 2, 3`, from, to, cmpTo, only)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var r billRow
+				if err := rows.Scan(&r.k, &r.name, &r.code, &r.n, &r.total, &r.notes, &r.unpaid, &r.toEnd); err != nil {
+					return err
+				}
+				bills = append(bills, r)
+			}
+			return rows.Err()
+		},
+		func() error { // payments in the register
+			rows, err := db.Query(ctx, `
+				SELECT `+payKeySQL+` AS k, COUNT(*), COALESCE(SUM(p.amount), 0)::float8,
+					COALESCE(SUM(p.amount) FILTER (WHERE p.payment_date <= $3::date), 0)::float8,
+					to_char(MAX(p.payment_date), 'YYYY-MM-DD'), MAX(p.payee)
+				FROM supplier_payments p
+				WHERE p.status NOT IN ('cancelled', 'queued') AND p.payment_date BETWEEN $1::date AND $2::date
+				  AND ($4 = '' OR `+payKeySQL+` = $4)
+				GROUP BY 1 HAVING `+payKeySQL+` IS NOT NULL`, from, to, cmpTo, only)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var r payRow
+				if err := rows.Scan(&r.k, &r.n, &r.total, &r.toEnd, &r.last, &r.payee); err != nil {
+					return err
+				}
+				pays = append(pays, r)
+			}
+			return rows.Err()
+		},
+		func() error { // Marg's ledger up to the comparison date
+			if end == "" || from > end {
+				return nil
+			}
+			rows, err := db.Query(ctx, `
+				SELECT `+ledgerKeySQL+` AS k,
+					COALESCE(SUM(l.debit) FILTER (WHERE l.voucher_kind = 'payment'), 0)::float8,
+					COALESCE(SUM(l.credit) FILTER (WHERE l.voucher_kind = 'purchase'), 0)::float8
+				FROM v_marg_daybook_ledger l
+				WHERE l.voucher_date BETWEEN $1::date AND $2::date AND `+supplierLedgerSQL+`
+				  AND ($3 = '' OR `+ledgerKeySQL+` = $3)
+				GROUP BY 1`, from, cmpTo, only)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var r margRow
+				if err := rows.Scan(&r.k, &r.paid, &r.bought); err != nil {
+					return err
+				}
+				margs = append(margs, r)
+			}
+			return rows.Err()
+		},
+		func() error { // manufacturers' names, MFR codes and Marg parties
+			rows, err := db.Query(ctx, `
+				SELECT 'm:' || m.id::text, m.name, m.code, COALESCE(array_agg(x.party_code ORDER BY x.party_code) FILTER (WHERE x.party_code IS NOT NULL), '{}')
+				FROM manufacturers m LEFT JOIN manufacturer_marg_parties x ON x.manufacturer_id = m.id
+				WHERE $1 = '' OR 'm:' || m.id::text = $1
+				GROUP BY m.id, m.name, m.code`, only)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var r nameRow
+				if err := rows.Scan(&r.k, &r.name, &r.code, &r.codes); err != nil {
+					return err
+				}
+				names = append(names, r)
+			}
+			return rows.Err()
+		},
+	)
+	if err != nil {
+		return nil, "", err
+	}
+
 	accts := map[string]*SupplierAccount{}
 	get := func(k string) *SupplierAccount {
 		if a, ok := accts[k]; ok {
@@ -193,106 +316,37 @@ func Accounts(ctx context.Context, db *pgxpool.Pool, fy string) ([]SupplierAccou
 		accts[k] = a
 		return a
 	}
-
-	// bills: the year's, and those up to the comparison date
-	rows, err := db.Query(ctx, `
-		SELECT `+billKeySQL+`, `+supplierNameSQL+`, m.code,
-			COUNT(*) FILTER (WHERE i.kind = 'invoice'),
-			COALESCE(SUM(i.total) FILTER (WHERE i.kind = 'invoice'), 0)::float8,
-			COALESCE(SUM(ABS(i.total)) FILTER (WHERE i.kind = 'debit_note'), 0)::float8,
-			COALESCE(SUM(GREATEST(i.total - `+usedSQL+`, 0)) FILTER (WHERE i.kind = 'invoice'), 0)::float8,
-			COALESCE(SUM(i.total) FILTER (WHERE i.kind = 'invoice' AND i.bill_date <= $3::date), 0)::float8
-		FROM v_purchase_invoices i `+invSupplierSQL+`
-		WHERE i.bill_date BETWEEN $1::date AND $2::date
-		GROUP BY 1, 2, 3`, from, to, cmpTo)
-	if err != nil {
-		return nil, "", err
+	for _, r := range bills {
+		a := get(r.k)
+		a.Name, a.Code = r.name, r.code
+		a.Bills += r.n
+		a.BillsTotal += r.total
+		a.Notes += r.notes
+		a.Unpaid += r.unpaid
+		a.BillsToEnd += r.toEnd
 	}
-	for rows.Next() {
-		var k, name string
-		var code *string
-		var n int
-		var total, notes, unpaid, toEnd float64
-		if err := rows.Scan(&k, &name, &code, &n, &total, &notes, &unpaid, &toEnd); err != nil {
-			rows.Close()
-			return nil, "", err
-		}
-		a := get(k)
-		a.Name, a.Code = name, code
-		a.Bills += n
-		a.BillsTotal += total
-		a.Notes += notes
-		a.Unpaid += unpaid
-		a.BillsToEnd += toEnd
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, "", err
-	}
-
-	// payments in the register
-	rows, err = db.Query(ctx, `
-		SELECT `+payKeySQL+` AS k, COUNT(*), COALESCE(SUM(p.amount), 0)::float8,
-			COALESCE(SUM(p.amount) FILTER (WHERE p.payment_date <= $3::date), 0)::float8,
-			to_char(MAX(p.payment_date), 'YYYY-MM-DD'), MAX(p.payee)
-		FROM supplier_payments p
-		WHERE p.status NOT IN ('cancelled', 'queued') AND p.payment_date BETWEEN $1::date AND $2::date
-		GROUP BY 1 HAVING `+payKeySQL+` IS NOT NULL`, from, to, cmpTo)
-	if err != nil {
-		return nil, "", err
-	}
-	for rows.Next() {
-		var k, payee string
-		var n int
-		var total, toEnd float64
-		var last *string
-		if err := rows.Scan(&k, &n, &total, &toEnd, &last, &payee); err != nil {
-			rows.Close()
-			return nil, "", err
-		}
-		a := get(k)
+	for _, r := range pays {
+		a := get(r.k)
 		if a.Name == "" {
-			a.Name = payee
+			a.Name = r.payee
 		}
-		a.Payments, a.PaidTotal, a.OursToEnd, a.LastPayment = n, total, toEnd, last
+		a.Payments, a.PaidTotal, a.OursToEnd, a.LastPayment = r.n, r.total, r.toEnd, r.last
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, "", err
-	}
-
-	// Marg's ledger up to the comparison date
-	if end != "" && from <= end {
-		rows, err = db.Query(ctx, `
-			SELECT `+ledgerKeySQL+` AS k,
-				COALESCE(SUM(l.debit) FILTER (WHERE l.voucher_kind = 'payment'), 0)::float8,
-				COALESCE(SUM(l.credit) FILTER (WHERE l.voucher_kind = 'purchase'), 0)::float8
-			FROM v_marg_daybook_ledger l
-			WHERE l.voucher_date BETWEEN $1::date AND $2::date AND `+supplierLedgerSQL+`
-			GROUP BY 1`, from, cmpTo)
-		if err != nil {
-			return nil, "", err
-		}
-		for rows.Next() {
-			var k string
-			var paid, bought float64
-			if err := rows.Scan(&k, &paid, &bought); err != nil {
-				rows.Close()
-				return nil, "", err
-			}
-			if a, ok := accts[k]; ok { // only suppliers with a bill or payment this year
-				p, b := paid, bought
-				a.MargToEnd, a.MargBills = &p, &b
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, "", err
+	for _, r := range margs {
+		if a, ok := accts[r.k]; ok { // only suppliers with a bill or payment this year
+			p, b := r.paid, r.bought
+			a.MargToEnd, a.MargBills = &p, &b
 		}
 	}
-
-	if err := fillNames(ctx, db, accts); err != nil {
-		return nil, "", err
+	for _, r := range names {
+		if a, ok := accts[r.k]; ok {
+			a.Name, a.Code, a.PartyCodes = r.name, r.code, r.codes
+		}
+	}
+	for k, a := range accts {
+		if strings.HasPrefix(k, "p:") && len(a.PartyCodes) == 0 {
+			a.PartyCodes = []string{strings.TrimPrefix(k, "p:")}
+		}
 	}
 	out := make([]SupplierAccount, 0, len(accts))
 	for _, a := range accts {
@@ -302,34 +356,19 @@ func Accounts(ctx context.Context, db *pgxpool.Pool, fy string) ([]SupplierAccou
 	return out, end, nil
 }
 
-// fillNames gives each account its party codes, and a name and MFR code
-// where only payments named it.
-func fillNames(ctx context.Context, db *pgxpool.Pool, accts map[string]*SupplierAccount) error {
-	rows, err := db.Query(ctx, `
-		SELECT 'm:' || m.id::text, m.name, m.code, COALESCE(array_agg(x.party_code ORDER BY x.party_code) FILTER (WHERE x.party_code IS NOT NULL), '{}')
-		FROM manufacturers m LEFT JOIN manufacturer_marg_parties x ON x.manufacturer_id = m.id
-		GROUP BY m.id, m.name, m.code`)
-	if err != nil {
-		return err
+// parallel runs fns side by side and returns the first error.
+func parallel(fns ...func() error) error {
+	errs := make([]error, len(fns))
+	var wg sync.WaitGroup
+	for i, fn := range fns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = fn()
+		}()
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var k, name string
-		var code *string
-		var codes []string
-		if err := rows.Scan(&k, &name, &code, &codes); err != nil {
-			return err
-		}
-		if a, ok := accts[k]; ok {
-			a.Name, a.Code, a.PartyCodes = name, code, codes
-		}
-	}
-	for k, a := range accts {
-		if strings.HasPrefix(k, "p:") && len(a.PartyCodes) == 0 {
-			a.PartyCodes = []string{strings.TrimPrefix(k, "p:")}
-		}
-	}
-	return rows.Err()
+	wg.Wait()
+	return errors.Join(errs...)
 }
 
 // ---- one supplier -------------------------------------------------------------------
@@ -391,7 +430,13 @@ type AccountDetail struct {
 	PaymentsList   []AccountPayment `json:"payments_list"`
 	MargOnly       []MargPayment    `json:"marg_only"`
 	MargNotesToEnd float64          `json:"marg_notes_to_end"`
-	NotesToEnd     float64          `json:"notes_to_end"`
+	// What we owe them at the comparison date, all time (not just this
+	// year): by Marg's ledger (its running balance), and by our own
+	// figures — every bill less debit notes less every payment in the
+	// register (made or later; queued cheques left out).
+	MargOwed   *float64 `json:"marg_owed"`
+	OursOwed   float64  `json:"ours_owed"`
+	NotesToEnd float64  `json:"notes_to_end"`
 }
 
 var margChequeNoRe = regexp.MustCompile(`(?i)cheque\s*no\.?\s*:?\s*([0-9]+)`)
@@ -401,7 +446,7 @@ func normNo(s string) string { return strings.TrimLeft(strings.TrimSpace(s), "0"
 // Account is one supplier's bills, payments and the cheque-by-cheque
 // comparison with Marg's ledger, for a financial year.
 func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDetail, error) {
-	list, end, err := Accounts(ctx, db, fy)
+	list, end, err := accounts(ctx, db, fy, key)
 	if err != nil {
 		return nil, err
 	}
@@ -421,104 +466,127 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 		d.CompareTo = end
 	}
 
-	// bills and the payments against each
-	rows, err := db.Query(ctx, `
-		SELECT i.invoice_key, i.kind, i.marg_no, i.supplier_bill_no, to_char(i.bill_date, 'YYYY-MM-DD'), i.total::float8,
-			`+usedSQL+`::float8,
-			CASE WHEN i.kind = 'invoice' THEN to_char(i.bill_date + `+creditDaysSQL+`, 'YYYY-MM-DD') END,
-			COALESCE((SELECT json_agg(json_build_object('id', p.id, 'method', p.method, 'cheque_no', p.cheque_no, 'bank', p.bank,
-				'status', p.status, 'amount', ABS(a.amount)) ORDER BY p.payment_date, p.id)
-				FROM supplier_payment_invoices a JOIN supplier_payments p ON p.id = a.payment_id
-				WHERE a.invoice_key = i.invoice_key AND p.status <> 'cancelled'), '[]'::json)
-		FROM v_purchase_invoices i `+invSupplierSQL+`
-		WHERE `+billKeySQL+` = $1 AND i.bill_date BETWEEN $2::date AND $3::date
-		ORDER BY i.bill_date DESC, i.invoice_key`, key, from, to)
-	if err != nil {
-		return nil, err
-	}
-	d.BillsList = []AccountBill{}
-	for rows.Next() {
-		var b AccountBill
-		if err := rows.Scan(&b.InvoiceKey, &b.Kind, &b.MargNo, &b.SupplierBillNo, &b.BillDate, &b.Total, &b.Used, &b.DueOn, &b.Payments); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		d.BillsList = append(d.BillsList, b)
-		if b.Kind == "debit_note" && b.BillDate <= d.CompareTo {
-			d.NotesToEnd += b.Total
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-
 	// Marg's payments to them, up to the comparison date
 	type margLine struct {
 		MargPayment
 		used bool
 	}
 	var marg []*margLine
-	if end != "" && from <= end {
-		rows, err = db.Query(ctx, `
-			SELECT to_char(l.voucher_date, 'YYYY-MM-DD'), l.voucher_kind, l.debit::float8, l.credit::float8, COALESCE(l.narration, '')
-			FROM v_marg_daybook_ledger l
-			WHERE l.party_code = ANY($1) AND l.voucher_date BETWEEN $2::date AND $3::date
-			  AND l.voucher_kind IN ('payment', 'debit_note')
-			ORDER BY l.voucher_date, l.entry_id`, d.PartyCodes, from, d.CompareTo)
-		if err != nil {
-			return nil, err
-		}
-		for rows.Next() {
-			var date, kind, narr string
-			var debit, credit float64
-			if err := rows.Scan(&date, &kind, &debit, &credit, &narr); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			if kind == "debit_note" {
-				d.MargNotesToEnd += debit
-				continue
-			}
-			if debit <= 0 {
-				continue
-			}
-			ml := &margLine{MargPayment: MargPayment{Date: date, Amount: debit, Narration: strings.Join(strings.Fields(narr), " ")}}
-			if m := margChequeNoRe.FindStringSubmatch(narr); m != nil {
-				no := m[1]
-				ml.ChequeNo = &no
-			}
-			marg = append(marg, ml)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return nil, err
-		}
-	}
+	d.BillsList = []AccountBill{}
+	d.PaymentsList = []AccountPayment{}
 
-	// our payments, each matched to Marg's line: by cheque number, else (a
-	// transfer, or a cheque with no number) by amount within a week
-	rows, err = db.Query(ctx, `
-		SELECT p.id, p.method, p.cheque_no, p.bank, to_char(p.payment_date, 'YYYY-MM-DD'), p.amount::float8, p.status
-		FROM supplier_payments p
-		WHERE `+payKeySQL+` = $1 AND p.status NOT IN ('cancelled', 'queued') AND p.payment_date BETWEEN $2::date AND $3::date
-		ORDER BY p.payment_date DESC, p.id DESC`, key, from, to)
+	// five reads, each filling its own part of d, side by side
+	err = parallel(
+		func() error { // what we owe them at the comparison date, by our figures
+			return db.QueryRow(ctx, `
+				SELECT
+					COALESCE((SELECT SUM(CASE WHEN i.kind = 'invoice' THEN i.total ELSE -ABS(i.total) END)
+						FROM v_purchase_invoices i `+invSupplierSQL+`
+						WHERE `+billKeySQL+` = $1 AND i.bill_date <= $2::date), 0)::float8
+					- COALESCE((SELECT SUM(p.amount) FROM supplier_payments p
+						WHERE `+payKeySQL+` = $1 AND p.status NOT IN ('cancelled', 'queued') AND p.payment_date <= $2::date), 0)::float8`,
+				key, d.CompareTo).Scan(&d.OursOwed)
+		},
+		func() error { // …and by Marg: each of its accounts' running balance at their last line
+			if end == "" {
+				return nil
+			}
+			return db.QueryRow(ctx, `
+				SELECT -SUM(last.balance)::float8 FROM (
+					SELECT DISTINCT ON (l.party_code) l.balance FROM v_marg_daybook_ledger l
+					WHERE l.party_code = ANY($1) AND l.voucher_date <= $2::date
+					ORDER BY l.party_code, l.voucher_date DESC, l.entry_id DESC) last`, d.PartyCodes, d.CompareTo).Scan(&d.MargOwed)
+		},
+		func() error { // bills and the payments against each
+			rows, err := db.Query(ctx, `
+				SELECT i.invoice_key, i.kind, i.marg_no, i.supplier_bill_no, to_char(i.bill_date, 'YYYY-MM-DD'), i.total::float8,
+					`+usedSQL+`::float8,
+					CASE WHEN i.kind = 'invoice' THEN to_char(i.bill_date + `+creditDaysSQL+`, 'YYYY-MM-DD') END,
+					COALESCE((SELECT json_agg(json_build_object('id', p.id, 'method', p.method, 'cheque_no', p.cheque_no, 'bank', p.bank,
+						'status', p.status, 'amount', ABS(a.amount)) ORDER BY p.payment_date, p.id)
+						FROM supplier_payment_invoices a JOIN supplier_payments p ON p.id = a.payment_id
+						WHERE a.invoice_key = i.invoice_key AND p.status <> 'cancelled'), '[]'::json)
+				FROM v_purchase_invoices i `+invSupplierSQL+`
+				WHERE `+billKeySQL+` = $1 AND i.bill_date BETWEEN $2::date AND $3::date
+				ORDER BY i.bill_date DESC, i.invoice_key`, key, from, to)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var b AccountBill
+				if err := rows.Scan(&b.InvoiceKey, &b.Kind, &b.MargNo, &b.SupplierBillNo, &b.BillDate, &b.Total, &b.Used, &b.DueOn, &b.Payments); err != nil {
+					return err
+				}
+				d.BillsList = append(d.BillsList, b)
+				if b.Kind == "debit_note" && b.BillDate <= d.CompareTo {
+					d.NotesToEnd += b.Total
+				}
+			}
+			return rows.Err()
+		},
+		func() error { // Marg's payments (and debit notes) to them
+			if end == "" || from > end {
+				return nil
+			}
+			rows, err := db.Query(ctx, `
+				SELECT to_char(l.voucher_date, 'YYYY-MM-DD'), l.voucher_kind, l.debit::float8, l.credit::float8, COALESCE(l.narration, '')
+				FROM v_marg_daybook_ledger l
+				WHERE l.party_code = ANY($1) AND l.voucher_date BETWEEN $2::date AND $3::date
+				  AND l.voucher_kind IN ('payment', 'debit_note')
+				ORDER BY l.voucher_date, l.entry_id`, d.PartyCodes, from, d.CompareTo)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var date, kind, narr string
+				var debit, credit float64
+				if err := rows.Scan(&date, &kind, &debit, &credit, &narr); err != nil {
+					return err
+				}
+				if kind == "debit_note" {
+					d.MargNotesToEnd += debit
+					continue
+				}
+				if debit <= 0 {
+					continue
+				}
+				ml := &margLine{MargPayment: MargPayment{Date: date, Amount: debit, Narration: strings.Join(strings.Fields(narr), " ")}}
+				if m := margChequeNoRe.FindStringSubmatch(narr); m != nil {
+					no := m[1]
+					ml.ChequeNo = &no
+				}
+				marg = append(marg, ml)
+			}
+			return rows.Err()
+		},
+		func() error { // our payments
+			rows, err := db.Query(ctx, `
+				SELECT p.id, p.method, p.cheque_no, p.bank, to_char(p.payment_date, 'YYYY-MM-DD'), p.amount::float8, p.status
+				FROM supplier_payments p
+				WHERE `+payKeySQL+` = $1 AND p.status NOT IN ('cancelled', 'queued') AND p.payment_date BETWEEN $2::date AND $3::date
+				ORDER BY p.payment_date DESC, p.id DESC`, key, from, to)
+			if err != nil {
+				return err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var p AccountPayment
+				if err := rows.Scan(&p.ID, &p.Method, &p.ChequeNo, &p.Bank, &p.PaymentDate, &p.Amount, &p.Status); err != nil {
+					return err
+				}
+				d.PaymentsList = append(d.PaymentsList, p)
+			}
+			return rows.Err()
+		},
+	)
 	if err != nil {
 		return nil, err
 	}
-	d.PaymentsList = []AccountPayment{}
-	for rows.Next() {
-		var p AccountPayment
-		if err := rows.Scan(&p.ID, &p.Method, &p.ChequeNo, &p.Bank, &p.PaymentDate, &p.Amount, &p.Status); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		d.PaymentsList = append(d.PaymentsList, p)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
+
+	// each of our payments matched to Marg's line: by cheque number, else (a
+	// transfer, or a cheque with no number) by amount within a week
 	near := func(a, b string) bool {
 		x, e1 := time.Parse("2006-01-02", a)
 		y, e2 := time.Parse("2006-01-02", b)
