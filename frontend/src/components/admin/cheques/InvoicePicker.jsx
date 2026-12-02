@@ -28,7 +28,9 @@ export const outstanding = (inv, own = 0) =>
 
 // An invoice as a short label: the supplier's bill no., else Marg's.
 export const invoiceLabel = (inv) =>
-  `${isNote(inv) ? "Debit note " : ""}${inv.supplier_bill_no || inv.marg_no || inv.invoice_key}`;
+  inv.source === "app" || String(inv.invoice_key).startsWith("app:")
+    ? "Debit note made here (not in Marg yet)"
+    : `${isNote(inv) ? "Debit note " : ""}${inv.supplier_bill_no || inv.marg_no || inv.invoice_key}`;
 
 export const fmtDate = (d) =>
   d ? new Date(d + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : "";

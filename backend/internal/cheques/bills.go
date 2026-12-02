@@ -25,7 +25,9 @@ type BillPayment struct {
 
 type Bill struct {
 	Invoice
-	Payments []BillPayment `json:"payments"`
+	Payments   []BillPayment `json:"payments"`
+	Remarks    []Remark      `json:"remarks"`     // notes staff left on it
+	DebitNotes []AppNote     `json:"debit_notes"` // debit notes made here against it
 }
 
 // Bills lists purchase bills dated on or after `from` (all with older):
@@ -70,13 +72,36 @@ func Bills(ctx context.Context, db *pgxpool.Pool, from string, older bool, show,
 			return nil, err
 		}
 		v.Remaining = v.Total - v.Used
-		b.Payments = []BillPayment{}
+		b.Payments, b.Remarks, b.DebitNotes = []BillPayment{}, []Remark{}, []AppNote{}
 		if err := json.Unmarshal(raw, &b.Payments); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	keys := make([]string, len(out))
+	for i := range out {
+		keys[i] = out[i].InvoiceKey
+	}
+	var rm map[string][]Remark
+	var na map[string][]AppNote
+	if err := parallel(
+		func() (err error) { rm, err = remarksFor(ctx, db, keys); return },
+		func() (err error) { na, err = notesAgainst(ctx, db, keys); return },
+	); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if r := rm[out[i].InvoiceKey]; r != nil {
+			out[i].Remarks = r
+		}
+		if n := na[out[i].InvoiceKey]; n != nil {
+			out[i].DebitNotes = n
+		}
+	}
+	return out, nil
 }
 
 // usedNotQueuedSQL is usedSQL leaving out cheques still in the print queue.

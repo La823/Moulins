@@ -371,6 +371,17 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	admin.HandleFunc("/cheques/bills/settings", chequeHandlers.BillChequeSettingsHandler(db)).Methods("GET")
 	admin.HandleFunc("/cheques/bills/settings", chequeHandlers.SetBillChequeSettingsHandler(db)).Methods("PUT")
 	admin.HandleFunc("/cheques/bills/cheque", chequeHandlers.MakeBillChequeHandler(db)).Methods("POST")
+	// remarks on bills, debit notes made here, one supplier's side panel
+	admin.HandleFunc("/cheques/bills/remarks", chequeHandlers.AddBillRemarkHandler(db)).Methods("POST")
+	admin.HandleFunc("/cheques/bills/remarks/{id:[0-9]+}", chequeHandlers.DeleteBillRemarkHandler(db)).Methods("DELETE")
+	admin.HandleFunc("/cheques/debit-notes", chequeHandlers.CreateDebitNoteHandler(db)).Methods("POST")
+	admin.HandleFunc("/cheques/debit-notes/{id:[0-9]+}/cancel", chequeHandlers.CancelDebitNoteHandler(db)).Methods("POST")
+	admin.HandleFunc("/cheques/debit-notes/{id:[0-9]+}/link", chequeHandlers.LinkDebitNoteHandler(db)).Methods("POST")
+	admin.HandleFunc("/cheques/supplier", chequeHandlers.SupplierPanelHandler(db)).Methods("GET")
+	admin.HandleFunc("/cheques/debit-notes", chequeHandlers.ListDebitNotesHandler(db)).Methods("GET")
+	// every cheque of a bank in number order, gaps filled from here
+	admin.HandleFunc("/cheques/book", chequeHandlers.ChequeBookHandler(db)).Methods("GET")
+	admin.HandleFunc("/cheques/book/cancelled", chequeHandlers.AddCancelledLeafHandler(db)).Methods("POST")
 	admin.HandleFunc("/cheques/summary", chequeHandlers.SummaryHandler(db)).Methods("GET")
 	admin.HandleFunc("/cheques/months", chequeHandlers.MonthsHandler(db)).Methods("GET")
 	admin.HandleFunc("/cheques/accounts", chequeHandlers.AccountsHandler(db)).Methods("GET")

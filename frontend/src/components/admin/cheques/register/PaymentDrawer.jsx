@@ -24,8 +24,8 @@ export default function PaymentDrawer({ id, draft, say, onClose, onSaved }) {
   const [p, setP] = useState(null);
   const [editing, setEditing] = useState(!id);
   const [form, setForm] = useState(() => (id ? null : {
-    method: "cheque", bank: "", cheque_no: "", payment_date: today(), payee: d0.payee || "",
-    manufacturer_id: d0.manufacturer_id || null, other_payee: false, amount: d0.amount ? String(d0.amount) : "", status: "made",
+    method: "cheque", bank: d0.bank || "", cheque_no: d0.cheque_no || "", payment_date: d0.payment_date || today(), payee: d0.payee || "",
+    manufacturer_id: d0.manufacturer_id || null, other_payee: !!d0.other_payee, amount: d0.amount ? String(d0.amount) : "", status: d0.status || "made",
   }));
   const [links, setLinks] = useState(() => (id ? [] : (d0.invoices || []).map((inv) => ({ inv, amount: outstanding(inv).toFixed(2), own: 0 }))));
   const [remark, setRemark] = useState("");

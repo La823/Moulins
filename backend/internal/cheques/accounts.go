@@ -131,7 +131,7 @@ func Months(ctx context.Context, db *pgxpool.Pool, fy string) ([]MonthRow, error
 				COALESCE(SUM(ABS(i.total)) FILTER (WHERE i.kind = 'debit_note'), 0) AS notes,
 				COALESCE(SUM(LEAST(i.total, i.used)) FILTER (WHERE i.kind = 'invoice'), 0) AS paid,
 				COALESCE(SUM(GREATEST(i.total - i.used, 0)) FILTER (WHERE i.kind = 'invoice'), 0) AS unpaid
-			FROM (SELECT i.*, `+usedSQL+` AS used FROM v_purchase_invoices i WHERE i.bill_date BETWEEN $1::date AND $2::date) i
+			FROM (SELECT i.*, `+usedSQL+` AS used FROM v_purchase_invoices i WHERE i.bill_date BETWEEN $1::date AND $2::date AND i.source <> 'app') i
 			GROUP BY 1),
 		outgoing AS (
 			SELECT date_trunc('month', p.payment_date)::date AS m,
@@ -267,7 +267,7 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 					COALESCE(SUM(GREATEST(i.total - `+usedSQL+`, 0)) FILTER (WHERE i.kind = 'invoice'), 0)::float8,
 					COALESCE(SUM(i.total) FILTER (WHERE i.kind = 'invoice' AND i.bill_date <= $3::date), 0)::float8
 				FROM v_purchase_invoices i `+invSupplierSQL+`
-				WHERE i.bill_date BETWEEN $1::date AND $2::date AND ($4 = '' OR `+billKeySQL+` = $4)
+				WHERE i.bill_date BETWEEN $1::date AND $2::date AND i.source <> 'app' AND ($4 = '' OR `+billKeySQL+` = $4)
 				GROUP BY 1, 2, 3`, from, to, cmpTo, only)
 			if err != nil {
 				return err
@@ -594,7 +594,7 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 				SELECT
 					COALESCE((SELECT SUM(CASE WHEN i.kind = 'invoice' THEN i.total ELSE -ABS(i.total) END)
 						FROM v_purchase_invoices i `+invSupplierSQL+`
-						WHERE `+billKeySQL+` = $1 AND i.bill_date <= $2::date), 0)::float8
+						WHERE `+billKeySQL+` = $1 AND i.bill_date <= $2::date AND i.source <> 'app'), 0)::float8
 					- COALESCE((SELECT SUM(p.amount) FROM supplier_payments p
 						WHERE `+payKeySQL+` = $1 AND p.status NOT IN ('cancelled', 'queued') AND p.payment_date <= $2::date), 0)::float8`,
 				key, d.CompareTo).Scan(&d.OursOwed)
@@ -623,7 +623,7 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 						FROM supplier_payment_invoices a JOIN supplier_payments p ON p.id = a.payment_id
 						WHERE a.invoice_key = i.invoice_key AND p.status <> 'cancelled'), '[]'::json)
 				FROM v_purchase_invoices i `+invSupplierSQL+`
-				WHERE `+billKeySQL+` = $1 AND i.bill_date BETWEEN $2::date AND $3::date
+				WHERE `+billKeySQL+` = $1 AND i.bill_date BETWEEN $2::date AND $3::date AND i.source <> 'app'
 				ORDER BY i.bill_date DESC, i.invoice_key`, key, from, to)
 			if err != nil {
 				return err

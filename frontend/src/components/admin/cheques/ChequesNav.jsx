@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import PageHeader, { bandBtn, bandIconBtn } from "@/components/admin/ui/PageHeader";
-import { CalendarRange, Factory, Landmark, Layers, PenLine, Settings2, Wallet } from "lucide-react";
+import { CalendarRange, Factory, FileMinus, Landmark, Layers, ListOrdered, PenLine, Settings2, Wallet } from "lucide-react";
 
 // One header for the two cheque pages, so they read as one place:
 // To pay · Queue · Register · Suppliers · Months, plus Write cheque and the bank
@@ -14,6 +14,8 @@ const TABS = [
   // the Register (payments recorded here) is hidden for now; ?tab=payments still opens it
   { k: "suppliers", label: "Suppliers", icon: Factory, page: "/panel/cheque-register" },
   { k: "months", label: "Months", icon: CalendarRange, page: "/panel/cheque-register" },
+  { k: "notes", label: "Debit notes", icon: FileMinus, page: "/panel/cheque-register" },
+  { k: "book", label: "Cheque book", icon: ListOrdered, page: "/panel/cheque-register" },
 ];
 const PAGE_OF = { ...Object.fromEntries(TABS.map((t) => [t.k, t.page])), write: "/panel/cheques", layout: "/panel/cheques" };
 

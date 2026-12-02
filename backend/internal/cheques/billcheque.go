@@ -27,7 +27,9 @@ const (
 var (
 	ErrNoNextCheque = errors.New("no next cheque number set")
 	ErrBillPaid     = errors.New("bill already paid")
-	ErrChequeUsed   = errors.New("cheque number already used")
+	// the bill's debit notes take it to nothing: no cheque to make
+	ErrNotesCoverBill = errors.New("debit notes cover the bill")
+	ErrChequeUsed     = errors.New("cheque number already used")
 )
 
 // NextChequeNo is the number after n, keeping its width ("000452" → "000453").
@@ -109,6 +111,7 @@ type BillChequeResult struct {
 	Bank      string   `json:"bank"`
 	Payee     string   `json:"payee"`
 	Amount    float64  `json:"amount"`
+	Date      string   `json:"date"` // the cheque's date: the bill's due date, or today if it has passed
 	NextNo    string   `json:"next_no"`
 	Skipped   []string `json:"skipped"`  // numbers passed over: already in the register on this bank
 	Numbered  bool     `json:"numbered"` // an existing queued cheque was given the number
@@ -122,6 +125,8 @@ const maxSkip = 200
 // one transaction (the counter row is locked, so two clicks at once get two
 // numbers). Numbers already used on that bank are skipped. A bill already
 // on a queued cheque with no number yet gets that cheque numbered instead.
+// The cheque is post-dated to the bill's due date (bill date + the
+// supplier's credit days, 60 by default), or dated today once that has passed.
 func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, actor *uuid.UUID) (BillChequeResult, error) {
 	var res BillChequeResult
 	tx, err := db.Begin(ctx)
@@ -138,11 +143,13 @@ func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, ac
 		mfrID     *uuid.UUID
 		supplier  string
 		partyCode *string
+		chqDate   string // the bill's due date (bill date + credit days), or today when that has passed
 	)
 	err = tx.QueryRow(ctx, `
-		SELECT i.kind, i.total::float8, `+usedSQL+`::float8, m.id, `+supplierNameSQL+`, i.party_code
+		SELECT i.kind, i.total::float8, `+usedSQL+`::float8, m.id, `+supplierNameSQL+`, i.party_code,
+		       to_char(GREATEST((NOW() AT TIME ZONE 'Asia/Kolkata')::date, i.bill_date + `+creditDaysSQL+`), 'YYYY-MM-DD')
 		FROM v_purchase_invoices i `+invSupplierSQL+`
-		WHERE i.invoice_key = $1`, invoiceKey).Scan(&kind, &total, &used, &mfrID, &supplier, &partyCode)
+		WHERE i.invoice_key = $1`, invoiceKey).Scan(&kind, &total, &used, &mfrID, &supplier, &partyCode, &chqDate)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return res, ErrUnknownInvoice
 	}
@@ -150,6 +157,37 @@ func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, ac
 		return res, err
 	}
 	amount := float64(int64((total-used)*100+0.5)) / 100
+
+	// debit notes made in the app against this bill and not used yet come off
+	// the cheque (each linked to it as a negative line, as Marg's notes are)
+	type openNote struct {
+		key string
+		amt float64
+	}
+	var notes []openNote
+	var notesTotal float64
+	nrows, err := tx.Query(ctx, `
+		SELECT 'app:' || n.id, (n.amount - COALESCE((SELECT ABS(SUM(a.amount)) FROM supplier_payment_invoices a
+			JOIN supplier_payments sp ON sp.id = a.payment_id WHERE a.invoice_key = 'app:' || n.id AND sp.status <> 'cancelled'), 0))::float8
+		FROM app_debit_notes n WHERE n.against_invoice_key = $1 AND n.status = 'open' ORDER BY n.id`, invoiceKey)
+	if err != nil {
+		return res, err
+	}
+	for nrows.Next() {
+		var n openNote
+		if err := nrows.Scan(&n.key, &n.amt); err != nil {
+			nrows.Close()
+			return res, err
+		}
+		if n.amt > 0.005 {
+			notes = append(notes, n)
+			notesTotal += n.amt
+		}
+	}
+	nrows.Close()
+	if err := nrows.Err(); err != nil {
+		return res, err
+	}
 
 	// a queued cheque for this bill still waiting for its number
 	var queuedID int64
@@ -164,6 +202,9 @@ func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, ac
 	if kind != "invoice" || (queuedID == 0 && amount <= 0.5) {
 		return res, ErrBillPaid
 	}
+	if queuedID == 0 && amount-notesTotal <= 0.5 {
+		return res, ErrNotesCoverBill
+	}
 
 	no, bank, skipped, err := takeChequeNo(ctx, tx)
 	if errors.Is(err, ErrChequeUsed) {
@@ -177,8 +218,8 @@ func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, ac
 	if queuedID != 0 {
 		if _, err := tx.Exec(ctx, `
 			UPDATE supplier_payments SET cheque_no = $2, bank = NULLIF($3, ''), updated_at = NOW(),
-			       payment_date = (NOW() AT TIME ZONE 'Asia/Kolkata')::date
-			WHERE id = $1`, queuedID, no, bank); err != nil {
+			       payment_date = $4::date
+			WHERE id = $1`, queuedID, no, bank, chqDate); err != nil {
 			return res, err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO supplier_payment_events (payment_id, kind, note, actor_id) VALUES ($1, 'edited', 'Numbered ' || $2 || ' from the bill list', $3)`, queuedID, no, actor); err != nil {
@@ -187,26 +228,33 @@ func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, ac
 		if err := tx.Commit(ctx); err != nil {
 			return res, err
 		}
-		return BillChequeResult{PaymentID: queuedID, ChequeNo: no, Bank: bank, Payee: supplier, Amount: queuedAmt, NextNo: next, Skipped: skipped, Numbered: true}, nil
+		return BillChequeResult{PaymentID: queuedID, ChequeNo: no, Bank: bank, Payee: supplier, Amount: queuedAmt, Date: chqDate, NextNo: next, Skipped: skipped, Numbered: true}, nil
 	}
 
+	cheque := float64(int64((amount-notesTotal)*100+0.5)) / 100
 	var id int64
 	err = tx.QueryRow(ctx, `
 		INSERT INTO supplier_payments (method, bank, cheque_no, payment_date, payee, manufacturer_id, amount, status, source, created_by, marg_party_code, queue_order)
-		VALUES ('cheque', NULLIF($1, ''), $2, (NOW() AT TIME ZONE 'Asia/Kolkata')::date, $3, $4, $5, 'queued', 'app', $6, $7,
+		VALUES ('cheque', NULLIF($1, ''), $2, $8::date, $3, $4, $5, 'queued', 'app', $6, $7,
 		        (SELECT COALESCE(MAX(queue_order), 0) + 1 FROM supplier_payments WHERE status = 'queued'))
-		RETURNING id`, bank, no, supplier, mfrID, amount, actor, partyCode).Scan(&id)
+		RETURNING id`, bank, no, supplier, mfrID, cheque, actor, partyCode, chqDate).Scan(&id)
 	if err != nil {
 		return res, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO supplier_payment_invoices (payment_id, invoice_key, amount) VALUES ($1, $2, $3)`, id, invoiceKey, amount); err != nil {
 		return res, err
 	}
+	for _, n := range notes {
+		if _, err := tx.Exec(ctx, `INSERT INTO supplier_payment_invoices (payment_id, invoice_key, amount) VALUES ($1, $2, $3)`, id, n.key, -n.amt); err != nil {
+			return res, err
+		}
+	}
+	amount = cheque
 	if _, err := tx.Exec(ctx, `INSERT INTO supplier_payment_events (payment_id, kind, status, note, actor_id) VALUES ($1, 'created', 'queued', 'Queued for printing from the bill list', $2)`, id, actor); err != nil {
 		return res, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return res, err
 	}
-	return BillChequeResult{PaymentID: id, ChequeNo: no, Bank: bank, Payee: supplier, Amount: amount, NextNo: next, Skipped: skipped}, nil
+	return BillChequeResult{PaymentID: id, ChequeNo: no, Bank: bank, Payee: supplier, Amount: amount, Date: chqDate, NextNo: next, Skipped: skipped}, nil
 }

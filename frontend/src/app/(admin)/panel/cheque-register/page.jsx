@@ -13,6 +13,8 @@ import PaymentDrawer from "@/components/admin/cheques/register/PaymentDrawer";
 import SuppliersTab from "@/components/admin/cheques/register/Suppliers";
 import AccountsView from "@/components/admin/cheques/register/Accounts";
 import MonthsTab from "@/components/admin/cheques/register/Months";
+import BookTab from "@/components/admin/cheques/register/Book";
+import DebitNotesTab from "@/components/admin/cheques/register/DebitNotes";
 import { inrShort } from "@/lib/chequeFormat";
 
 // Cheque register (admin only): every payment to a supplier — cheques and
@@ -23,7 +25,7 @@ import { inrShort } from "@/lib/chequeFormat";
 // writer, bank layouts) it shares one header (ChequesNav).
 // Backend: internal/cheques/register.go, bills.go.
 
-const TABS = ["topay", "payments", "suppliers", "months"];
+const TABS = ["topay", "payments", "suppliers", "months", "notes", "book"];
 
 export default function ChequeRegisterPage() {
   const router = useRouter();
@@ -123,6 +125,9 @@ export default function ChequeRegisterPage() {
           }}
         />
       )}
+
+      {tab === "notes" && <DebitNotesTab say={say} refresh={refresh} changed={changed} />}
+      {tab === "book" && <BookTab say={say} refresh={refresh} onOpen={(id) => setEditing({ id })} onRecord={(draft) => setEditing({ draft })} />}
 
       {editing && (
         <PaymentDrawer

@@ -344,6 +344,7 @@ func FindInvoicesHandler(db *pgxpool.Pool) http.HandlerFunc {
 func BillsHandler(db *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
+		autoLink(r, db)
 		from := cheques.Setting(r.Context(), db, duesFromKey, "2026-10-01")
 		bs, err := cheques.Bills(r.Context(), db, from, q.Get("older") == "1", q.Get("show"), q.Get("search"))
 		if err != nil {
@@ -426,6 +427,8 @@ func MakeBillChequeHandler(db *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, "set the next cheque number first", http.StatusConflict)
 		case errors.Is(err, cheques.ErrBillPaid):
 			http.Error(w, "this bill is already paid", http.StatusConflict)
+		case errors.Is(err, cheques.ErrNotesCoverBill):
+			http.Error(w, "the debit notes on this bill cover all of it — no cheque to make", http.StatusConflict)
 		case errors.Is(err, cheques.ErrUnknownInvoice):
 			http.Error(w, "this bill is no longer in Marg — reload", http.StatusNotFound)
 		case errors.Is(err, cheques.ErrChequeUsed):

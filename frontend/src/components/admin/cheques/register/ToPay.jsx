@@ -12,7 +12,7 @@ import { Fragment, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowDown, ArrowUp, ArrowUpDown, Banknote, BookOpen, CalendarDays, CalendarRange, Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Factory,
-  FileMinus, Landmark, Layers, PenLine, Plus, Receipt, SlidersHorizontal, X,
+  FileMinus, Landmark, Layers, MessageSquare, PanelRightOpen, PenLine, Plus, Receipt, SlidersHorizontal, X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
@@ -23,6 +23,8 @@ import {
 } from "@/components/admin/cheques/ui";
 import { addDays, fmtDate, fmtDateLong, inr, today } from "@/lib/chequeFormat";
 import { SumBadge } from "./Accounts";
+import { DebitNoteButton, RemarksButton, notesLeft } from "./BillExtras";
+import SupplierPanel from "./SupplierPanel";
 
 export const NO_FILTERS = { supplier: "", from: "", to: "", due: "", min: "", max: "", pay: "", bank: "" };
 // the payment-status pills over the bill list, in order
@@ -37,6 +39,7 @@ export default function ToPayTab({ view, setView, intent, counter, openCounter, 
   const [q, setQ] = useState("");
   const [older, setOlder] = useState(false);
   const [from, setFrom] = useState(null); // the settled-before date, as the server sent it
+  const [panel, setPanel] = useState(null); // the supplier key whose side panel is open
   useEffect(() => {
     const t = setTimeout(() => setQ(search), 300);
     return () => clearTimeout(t);
@@ -54,11 +57,12 @@ export default function ToPayTab({ view, setView, intent, counter, openCounter, 
       {view === "bills" || view === "months" ? (
         <BillsView
           key={intent.n} intent={intent} byMonth={view === "months"} q={q} older={older} onFrom={setFrom} counter={counter} setCounter={setCounter} openCounter={openCounter}
-          say={say} changed={changed} refresh={refresh} onOpen={onOpen}
+          say={say} changed={changed} refresh={refresh} onOpen={onOpen} onSupplier={setPanel}
         />
       ) : (
-        <SupplierView q={q} older={older} onFrom={setFrom} counter={counter} openCounter={openCounter} say={say} changed={changed} refresh={refresh} onRecord={onRecord} onOpenAccount={onOpenAccount} />
+        <SupplierView q={q} older={older} onFrom={setFrom} counter={counter} openCounter={openCounter} say={say} changed={changed} refresh={refresh} onRecord={onRecord} onOpenAccount={onOpenAccount} onSupplier={setPanel} />
       )}
+      {panel && <SupplierPanel key={panel} supplierKey={panel} onClose={() => setPanel(null)} say={say} changed={changed} />}
     </div>
   );
 }
@@ -155,7 +159,7 @@ function sortBills(list, { key, dir }) {
     .map((x) => x.b);
 }
 
-function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, openCounter, say, changed, refresh, onOpen }) {
+function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, openCounter, say, changed, refresh, onOpen, onSupplier }) {
   const [data, setData] = useState(null);
   const [show, setShow] = useState(intent.show ?? "unpaid");
   const [making, setMaking] = useState(""); // invoice_key of the cheque being made
@@ -239,18 +243,18 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
       const t = (monthTotals[ym] ||= { n: 0, total: 0, left: 0, suppliers: new Set() });
       t.n++;
       t.total += b.total;
-      t.left += Math.max(0, b.remaining);
+      t.left += Math.max(0, b.remaining - notesLeft(b));
       t.suppliers.add(billSupplierKey(b));
       const g = (groupTotals[ym + "|" + billSupplierKey(b)] ||= { n: 0, total: 0, left: 0, states: {} });
       g.n++;
       g.total += b.total;
-      g.left += Math.max(0, b.remaining);
+      g.left += Math.max(0, b.remaining - notesLeft(b));
       const st = billPayState(b.payments, b.remaining);
       g.states[st] = (g.states[st] || 0) + 1;
       const sg = (supTotals[billSupplierKey(b)] ||= { n: 0, total: 0, left: 0, states: {}, months: new Set() });
       sg.n++;
       sg.total += b.total;
-      sg.left += Math.max(0, b.remaining);
+      sg.left += Math.max(0, b.remaining - notesLeft(b));
       sg.states[st] = (sg.states[st] || 0) + 1;
       sg.months.add(ym);
     }
@@ -263,7 +267,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
     : bills;
   const supKeys = supFirst ? Object.keys(supTotals) : [];
   const allOpen = supKeys.length > 0 && supKeys.every((k) => openSup.has(k));
-  const unpaidTotal = bills.reduce((t, b) => t + Math.max(0, b.remaining), 0);
+  const unpaidTotal = bills.reduce((t, b) => t + Math.max(0, b.remaining - notesLeft(b)), 0);
   const billTotal = bills.reduce((t, b) => t + b.total, 0);
 
   // the filters that are on, as chips (dates have their own button)
@@ -299,7 +303,8 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
       const r = await apiFetch("/admin/cheques/bills/cheque", { method: "POST", body: JSON.stringify({ invoice_key: b.invoice_key }) });
       setCounter((c) => ({ ...c, next_no: r.next_no }));
       const skip = r.skipped?.length ? ` — skipped ${r.skipped.length > 3 ? `${r.skipped.length} numbers` : r.skipped.join(", ")}, already used` : "";
-      say(`Cheque ${r.cheque_no}${r.bank ? ` (${r.bank})` : ""} ${r.numbered ? "given to the queued cheque" : "queued for printing"} for ${r.payee} · ${inr(r.amount)}${skip}`);
+      const dated = r.date && r.date > today() ? `, dated ${fmtDate(r.date)} (the bill's due date)` : r.date ? ", dated today (the bill is due)" : "";
+      say(`Cheque ${r.cheque_no}${r.bank ? ` (${r.bank})` : ""} ${r.numbered ? "given to the queued cheque" : "queued for printing"} for ${r.payee} · ${inr(r.amount)}${dated}${skip}`);
       changed();
     } catch (e) {
       say(e.message || "Could not make the cheque", true);
@@ -441,6 +446,10 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                 const mt = byMonth && !supFirst && ym !== prev?.bill_date.slice(0, 7) ? monthTotals[ym] : null;
                 const newGroup = clubbed && !supFirst && (mt || sk !== billSupplierKey(prev));
                 const isFolded = (clubbed && folded[gk]) || !supOpen;
+                const notes = (b.debit_notes || []).filter((n) => n.status !== "cancelled");
+                const dnLeft = notesLeft(b);
+                const chequeAmt = Math.max(0, b.remaining - dnLeft);
+                const covered = open && dnLeft > 0.5 && chequeAmt <= 0.5; // the debit notes take the whole bill
                 return (
                   <Fragment key={b.invoice_key}>
                   {mt && (
@@ -459,7 +468,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                     </tr>
                   )}
                   {newSup && (
-                    <SupplierGroupRow
+                    <SupplierGroupRow onDetails={() => onSupplier(sk)}
                       name={b.supplier} g={supTotals[sk]} check={checks ? checks[sk] || null : undefined} big
                       folded={!supOpen} onToggle={() => setOpenSup((x) => { const n = new Set(x); n.has(sk) ? n.delete(sk) : n.add(sk); return n; })}
                     />
@@ -468,22 +477,56 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                     <MonthSubRow ym={ym} g={groupTotals[gk]} folded={!!folded[gk]} onToggle={() => setFolded((x) => ({ ...x, [gk]: !x[gk] }))} />
                   )}
                   {newGroup && (
-                    <SupplierGroupRow
+                    <SupplierGroupRow onDetails={() => onSupplier(sk)}
                       name={b.supplier} g={groupTotals[gk]} check={checks ? checks[sk] || null : undefined}
                       folded={isFolded} onToggle={() => setFolded((x) => ({ ...x, [gk]: !x[gk] }))}
                     />
                   )}
                   {!isFolded && (
-                  <tr className={PAY_STATES[billPayState(b.payments, b.remaining)].row}>
+                  <tr className={covered ? "bg-emerald-50/60" : PAY_STATES[billPayState(b.payments, b.remaining)].row}>
                     <td className="px-4 py-3 whitespace-nowrap text-gray-600 tabular-nums" title={fmtDateLong(b.bill_date)}>{fmtDate(b.bill_date)}</td>
-                    <td className={`px-4 py-3 ${clubbed ? "pl-8 text-gray-500 text-[13px]" : "text-gray-900 font-medium"}`}>{b.supplier}</td>
-                    <td className="px-4 py-3 whitespace-nowrap text-gray-700 tabular-nums" title={b.marg_no ? `Marg ${b.marg_no}` : ""}>{b.supplier_bill_no || b.marg_no || "—"}</td>
+                    <td className={`px-4 py-3 ${clubbed ? "pl-8 text-[13px]" : ""}`}>
+                      <button type="button" onClick={() => onSupplier(sk)} title="Open this supplier's details"
+                        className={`text-left hover:text-indigo-700 hover:underline underline-offset-2 ${clubbed ? "text-gray-500" : "text-gray-900 font-medium"}`}>
+                        {b.supplier}
+                      </button>
+                    </td>
+                    <td className="px-4 py-3 text-gray-700 tabular-nums max-w-56" title={b.marg_no ? `Marg ${b.marg_no}` : ""}>
+                      <span className="whitespace-nowrap">{b.supplier_bill_no || b.marg_no || "—"}</span>
+                      {b.remarks?.length > 0 && (
+                        <span className="mt-0.5 flex items-center gap-1 text-[12px] text-amber-800" title={b.remarks.map((r) => `${r.by}: ${r.note}`).join("\n")}>
+                          <MessageSquare className="size-3 shrink-0" /><span className="truncate">{b.remarks[b.remarks.length - 1].note}</span>
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-right">
-                      <Money v={b.total} className="text-gray-900" />
+                      <Money v={b.total} className={dnLeft > 0.5 && open ? "text-gray-500" : "text-gray-900"} />
                       {b.used > 0.5 && open && <div className="text-[12px] text-amber-700 tabular-nums">{inr(b.remaining)} left</div>}
+                      {open && dnLeft > 0.5 && (
+                        <div className="mt-1 pt-1 border-t border-dashed border-emerald-300 text-[13px] tabular-nums">
+                          <div className="text-emerald-700 font-medium">− {inr(dnLeft)} <span className="font-normal">debit note</span></div>
+                          <div className="text-gray-900 font-semibold">= {inr(chequeAmt)} <span className="font-normal text-gray-500">cheque</span></div>
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3">{open ? <DueText due={b.due_on} now={now} /> : <span className="text-gray-300">—</span>}</td>
-                    <td className="px-4 py-3"><PayStateBadge state={billPayState(b.payments, b.remaining)} /></td>
+                    <td className="px-4 py-3">
+                      {covered ? (
+                        <span className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-emerald-100 text-emerald-800 ring-1 ring-inset ring-emerald-300 text-[12px] font-semibold whitespace-nowrap">
+                          <FileMinus className="size-3.5" /> Covered by debit note
+                        </span>
+                      ) : (
+                        <PayStateBadge state={billPayState(b.payments, b.remaining)} />
+                      )}
+                      {notes.map((n) => (
+                        <div key={n.id} title={`${n.reason} · by ${n.by || "—"} · ${fmtDate(n.note_date)}${n.used > 0.5 ? " · taken off the cheque" : ""}`}
+                          className="mt-1.5 rounded-lg bg-emerald-50 ring-1 ring-inset ring-emerald-200 px-2 py-1 text-[12px] leading-tight max-w-56">
+                          <div className="flex items-center gap-1 font-semibold text-emerald-800 tabular-nums"><FileMinus className="size-3.5 shrink-0" /> Debit note −{inr(n.amount)}</div>
+                          <div className="text-emerald-900/80 truncate">{n.reason}</div>
+                          <div className={n.status === "in_marg" ? "text-emerald-700" : "text-amber-700"}>{n.status === "in_marg" ? `In Marg${n.marg_no ? ` · ${n.marg_no}` : ""}` : "Not in Marg yet"}</div>
+                        </div>
+                      ))}
+                    </td>
                     <td className="px-4 py-2.5">
                       <div className="flex flex-col items-start gap-1.5">
                         {b.payments.map((x) => (
@@ -495,12 +538,17 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                             {x.bank && <span className="text-[12px] text-gray-500">{x.bank}</span>}
                           </button>
                         ))}
-                        {(open || b.payments.some((x) => x.status === "queued" && !x.cheque_no)) && (
+                        <div className="flex items-center gap-0.5">
+                          {open && !covered && <DebitNoteButton b={b} say={say} onDone={changed} />}
+                          <RemarksButton b={b} say={say} onChanged={changed} />
+                        </div>
+                        {covered && b.payments.length === 0 && <span className="text-[12px] text-emerald-700">No cheque needed</span>}
+                        {((open && !covered) || b.payments.some((x) => x.status === "queued" && !x.cheque_no)) && (
                           <div className="flex items-center gap-1">
                             <Btn
                               size="sm" icon={Plus} busy={making === b.invoice_key} disabled={!!making && making !== b.invoice_key}
                               onClick={() => makeCheque(b)}
-                              title={counter?.next_no ? `Make cheque #${counter.next_no}${counter.bank ? ` (${counter.bank})` : ""} for ${inr(b.remaining)} and queue it for printing` : "Set the next cheque number first"}
+                              title={counter?.next_no ? `Make cheque #${counter.next_no}${counter.bank ? ` (${counter.bank})` : ""} for ${inr(Math.max(0, b.remaining - notesLeft(b)))}, dated ${b.due_on && b.due_on > now ? fmtDate(b.due_on) + " (due date)" : "today"}, and queue it for printing` : "Set the next cheque number first"}
                             >
                               {open ? "Cheque" : "Give it a number"}
                             </Btn>
@@ -533,7 +581,7 @@ function FilterRow({ label, children }) {
 
 // ---- by supplier ----------------------------------------------------------------------
 
-function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, refresh, onRecord, onOpenAccount }) {
+function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, refresh, onRecord, onOpenAccount, onSupplier }) {
   const router = useRouter();
   const [data, setData] = useState(null);
   // ticked invoices and notes, across any number of suppliers (invoice keys are unique)
@@ -682,6 +730,10 @@ function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, re
                     {" · "}{s.invoices.length} bill{s.invoices.length === 1 ? "" : "s"}{s.notes.length ? `, ${s.notes.length} debit note${s.notes.length > 1 ? "s" : ""}` : ""}
                   </InfoTip></span>
                   <span className="text-[12px] text-gray-500 tabular-nums">{s.invoices.length} bill{s.invoices.length === 1 ? "" : "s"}</span>
+                  <button type="button" onClick={(e) => { e.stopPropagation(); onSupplier(supplierKey(s)); }} title="Details, debit notes and remarks"
+                    className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-medium text-gray-500 hover:text-indigo-700 hover:bg-indigo-50">
+                    <PanelRightOpen className="size-3.5" /> Details
+                  </button>
                   <span className="ml-auto flex items-center gap-3 text-[13px]">
                     {s.overdue > 0 && <span className="text-red-600 font-medium tabular-nums">{inr(s.overdue)} overdue</span>}
                     {s.credits > 0 && <span className="text-emerald-700 tabular-nums" title="Unused debit notes">−{inr(s.credits)} notes</span>}
@@ -712,7 +764,7 @@ function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, re
                             </td>
                             <td className="px-2 py-2.5" title={v.marg_no ? `Marg ${v.marg_no}` : ""}>
                               {note ? (
-                                <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium"><FileMinus className="size-4" /> Debit note <span className="text-[12px] font-normal text-emerald-600/80">{v.marg_no}</span></span>
+                                <span className="inline-flex items-center gap-1.5 text-emerald-700 font-medium"><FileMinus className="size-4" /> Debit note <span className="text-[12px] font-normal text-emerald-600/80">{v.source === "app" ? "made here · not in Marg yet" : v.marg_no}</span></span>
                               ) : (
                                 <span className="text-gray-900 tabular-nums">{v.supplier_bill_no || v.marg_no || "—"}</span>
                               )}
@@ -1083,7 +1135,7 @@ const billSupplierKey = (b) => (b ? (b.manufacturer_id ? "m:" + b.manufacturer_i
 // what is left to pay, how many bills stand where (unpaid, queued, given,
 // paid), and whether the supplier's year adds up in Marg. Folds its bills.
 // big: the top line in supplier › month, with how many months it spans.
-function SupplierGroupRow({ name, g, check, folded, onToggle, big }) {
+function SupplierGroupRow({ name, g, check, folded, onToggle, big, onDetails }) {
   return (
     <tr onClick={onToggle} className={`cursor-pointer border-t ${big ? "bg-navy-50/70 hover:bg-navy-50 border-navy-100" : "bg-gray-50/90 hover:bg-gray-100/80 border-gray-200"}`}>
       <td colSpan={7} className={`px-4 ${big ? "py-2.5" : "py-2"}`}>
@@ -1104,6 +1156,12 @@ function SupplierGroupRow({ name, g, check, folded, onToggle, big }) {
               );
             })}
           </span>
+          {onDetails && (
+            <button type="button" onClick={(e) => { e.stopPropagation(); onDetails(); }} title="Details, debit notes and remarks"
+              className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md text-[12px] font-medium text-gray-500 hover:text-indigo-700 hover:bg-indigo-50">
+              <PanelRightOpen className="size-3.5" /> Details
+            </button>
+          )}
           <span className="ml-auto inline-flex items-center gap-1.5 text-[12px] text-gray-500">
             Marg {check === undefined ? <span className="h-5 w-20 rounded-full bg-gray-200 animate-pulse" /> : check ? <SumBadge a={check} /> : <span className="text-gray-400">—</span>}
           </span>
