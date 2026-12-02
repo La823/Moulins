@@ -7,6 +7,7 @@ import {
   Receipt, ShoppingCart, Sun, TriangleAlert, Users, X,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 import PackerPicker from "@/components/admin/orders/PackerPicker";
 import { NEXT_ORDER_STATUS, ORDER_STATUS, ORDER_STATUSES } from "@/components/admin/orders/status";
 import PageHeader, { bandBtn, bandGhostBtn } from "@/components/admin/ui/PageHeader";
@@ -39,6 +40,8 @@ export default function AdminOrdersPage() {
 
 function OrdersPage() {
   const router = useRouter();
+  const { user } = useAuth();
+  const canPack = user?.role === "admin" || (user?.permissions || []).includes("packing_edit");
   const params = useSearchParams();
   // filters start from the address, so links like the dashboard's "View all"
   // land pre-filtered (?status=pending, ?flag=not_in_marg)
@@ -132,6 +135,11 @@ function OrdersPage() {
         subtitle="Partners' orders from the app and the ones staff place for them, from pending to delivered."
         actions={
           <>
+            {canPack && (
+              <button type="button" onClick={() => router.push("/panel/packing")} className={bandGhostBtn(false)}>
+                <PackageOpen className="size-4" /> Packing
+              </button>
+            )}
             <button type="button" onClick={() => router.push("/panel/orders/drafts")} className={bandGhostBtn(false)}>
               <FilePen className="size-4" /> Unfinished orders
             </button>

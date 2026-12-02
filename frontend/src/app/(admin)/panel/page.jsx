@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
 import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
+import PaymentsToCheck from "@/components/admin/partners/PaymentsToCheck";
 
 // Maps each category name (as stored in the DB) to its storefront landing page.
 // Categories without a landing page yet are shown as plain text.
@@ -386,6 +387,9 @@ export default function AdminDashboard() {
           sub="Coming soon"
         />
       </div>
+
+      {/* payments partners sent from the app, waiting to be checked */}
+      {(isAdmin || (user?.permissions || []).includes("payments_view")) && <PaymentsToCheck />}
 
       {/* Category Manager - admin only */}
       {isAdmin && (

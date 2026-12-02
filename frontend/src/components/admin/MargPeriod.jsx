@@ -42,13 +42,13 @@ export function WindowNote({ window: w, requested }) {
 export function PeriodBar({ period, setPeriod, includeCurrent, setIncludeCurrent }) {
   const currentMonth = new Date().toLocaleDateString("en-IN", { month: "long" });
   return (
-    <div className="flex items-center gap-4 flex-wrap mb-4 bg-white rounded-xl border border-gray-200 px-4 py-3">
+    <div className="flex items-center gap-4 flex-wrap mb-5 bg-white rounded-2xl border border-stone-200 shadow-[0_1px_3px_rgba(60,45,20,0.06)] px-4 py-3">
       <label className="text-sm text-gray-600 flex items-center gap-2">
         Period
         <select
           value={period}
           onChange={(e) => setPeriod(Number(e.target.value))}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
+          className="h-9 px-2.5 border border-gray-300 rounded-lg text-[14px] text-gray-900 bg-white focus:outline-none focus:ring-4 focus:ring-indigo-100 focus:border-indigo-500"
         >
           {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((n) => (
             <option key={n} value={n}>{periodLabel(n, includeCurrent)}</option>
@@ -59,7 +59,7 @@ export function PeriodBar({ period, setPeriod, includeCurrent, setIncludeCurrent
         <input type="checkbox" checked={includeCurrent} onChange={(e) => setIncludeCurrent(e.target.checked)} />
         Include {currentMonth} so far
       </label>
-      <span className="text-xs text-gray-400">
+      <span className="text-[13px] text-gray-500">
         {includeCurrent ? `${currentMonth} is still running, so it pulls averages down.` : `${currentMonth} is left out while it's still running.`}
       </span>
     </div>

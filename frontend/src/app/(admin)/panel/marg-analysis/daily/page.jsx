@@ -74,8 +74,8 @@ export default function DailyAnalysisPage() {
           <Link href="/panel/marg-analysis" className="text-xs text-gray-400 hover:text-gray-700">
             ← Analysis
           </Link>
-          <h2 className="text-lg font-semibold text-gray-800">Day to Day</h2>
-          <p className="text-xs text-gray-400 mt-0.5">
+          <h2 className="text-[20px] leading-7 font-semibold tracking-tight text-gray-900">Day to day</h2>
+          <p className="text-[13px] text-gray-500 mt-0.5">
             Sales are Marg sale invoices (challans not yet billed are left out); orders are app and staff orders, by the day they were placed.
           </p>
         </div>

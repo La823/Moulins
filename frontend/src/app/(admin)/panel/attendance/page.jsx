@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import Loader from "@/components/Loader";
@@ -1199,6 +1200,9 @@ export default function AttendancePage() {
 
   return (
     <>
+      {(user?.role === "admin" || (user?.permissions || []).includes("employees_view")) && (
+        <Link href="/panel/employees" className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-900 mb-2">← Employees</Link>
+      )}
       <div className="flex items-center justify-between mb-1">
         <h2 className="text-lg font-semibold text-gray-800">Attendance</h2>
       </div>

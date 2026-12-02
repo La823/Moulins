@@ -7,6 +7,7 @@ import MonthlyChart from "@/components/admin/MargMonthlyChart";
 import { fmtMonth } from "@/components/admin/MargPeriod";
 import { PRODUCT_COMPANIES } from "@/components/admin/MargDemand";
 import Loader from "@/components/Loader";
+import { cardCls } from "@/components/admin/ui/kit";
 import {
   useAnalysisSettings, withSettings, apiSettings, AnalysisHeader, gstNote, BoardCard, useFetch, CardLoading, CardEmpty,
   Stat, BarList, Sparkline, MonthDelta, SplitBar, SPLIT_COLORS, shortMoney, fmtCount, Empty, Trend,
@@ -92,17 +93,17 @@ function Report({ block, report }) {
 function OtherReports({ block, current, s }) {
   const b = REPORTS[block];
   return (
-    <div className="flex gap-1 border-b border-gray-200 mb-5 overflow-x-auto">
-      <Link href={withSettings(`${BASE}/${block}`, s.settingsQuery)} className="px-3 py-2 text-sm -mb-px border-b-2 border-transparent text-gray-500 hover:text-gray-800 whitespace-nowrap">
-        ← {b.title} board
+    <div className="flex gap-1 mb-5 overflow-x-auto p-0.5 rounded-xl bg-white border border-stone-200 w-fit max-w-full">
+      <Link href={withSettings(`${BASE}/${block}`, s.settingsQuery)} data-crumb="replace" className="h-9 inline-flex items-center px-3 rounded-lg text-[14px] text-gray-600 hover:text-gray-900 hover:bg-gray-50 whitespace-nowrap">
+        ← All {b.title.toLowerCase()} reports
       </Link>
       {Object.entries(b.reports).map(([k, r]) => (
         <Link
           key={k}
           href={withSettings(`${BASE}/${block}/${k}`, s.settingsQuery)}
           data-crumb="replace"
-          className={`px-3 py-2 text-sm -mb-px border-b-2 whitespace-nowrap ${
-            k === current ? "border-gray-900 text-gray-900 font-medium" : "border-transparent text-gray-500 hover:text-gray-800"
+          className={`h-9 inline-flex items-center px-3 rounded-lg text-[14px] whitespace-nowrap ${
+            k === current ? "bg-navy-900 text-white font-medium" : "text-gray-600 hover:text-gray-900 hover:bg-gray-50"
           }`}
         >
           {r.title}
@@ -182,8 +183,8 @@ function Home() {
   return (
     <>
       <AnalysisHeader
-        title="Analysis"
-        note={`This financial year's Marg bills. Pick a block for its board of reports. ${gstNote(s.withGST)}`}
+        title="Overview"
+        note={`This financial year's Marg bills at a glance. Click a box for its reports. ${gstNote(s.withGST)}`}
         s={s}
       />
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3 mb-5">
@@ -222,7 +223,7 @@ function Home() {
         </Block>
       </div>
       <YearsLink s={s} />
-      <div className="bg-white rounded-xl border border-gray-200 p-4">
+      <div className={`${cardCls} p-5`}>
         {!months ? <Loader /> : (
           <MonthlyChart
             monthly={months}
@@ -278,10 +279,10 @@ function FreightBlock({ months }) {
 
 function Block({ title, href, open = "Open board →", loading, children }) {
   return (
-    <Link href={href} className="group bg-white rounded-xl border border-gray-200 p-5 hover:border-gray-400 hover:shadow-sm transition flex flex-col">
+    <Link href={href} className={`group ${cardCls} p-5 hover:border-gray-300 hover:shadow-md transition flex flex-col`}>
       <div className="flex items-center justify-between mb-4">
-        <h3 className="text-base font-semibold text-gray-900">{title}</h3>
-        <span className="text-xs text-gray-400 group-hover:text-gray-900">{open}</span>
+        <h3 className="text-[16px] font-semibold text-gray-900">{title}</h3>
+        <span className="text-[13px] font-medium text-gray-400 group-hover:text-indigo-700">{open}</span>
       </div>
       {loading ? <CardLoading /> : children}
     </Link>
@@ -318,11 +319,11 @@ function AllListCard({ title, sub, href, data, noun, rows }) {
     <BoardCard title={title} sub={sub} href={href} wide>
       {!data ? <CardLoading /> : !rows.length ? <CardEmpty /> : (
         <>
-          <div className="text-2xl font-semibold text-gray-900 mb-3">
-            {fmtCount(data.total)} <span className="text-sm font-normal text-gray-500">{noun} in the period</span>
+          <div className="text-[24px] font-semibold tracking-tight text-gray-900 mb-3 tabular-nums">
+            {fmtCount(data.total)} <span className="text-[14px] font-normal text-gray-500">{noun} in the period</span>
           </div>
-          <table className="w-full text-xs">
-            <thead className="text-left text-gray-400">
+          <table className="w-full text-[13px]">
+            <thead className="text-left text-[12px] text-gray-500">
               <tr>
                 <th className="py-1 font-normal">Highest average per month</th>
                 <th className="py-1 font-normal text-right">Avg / month</th>
@@ -410,8 +411,8 @@ function CustomerCards({ s, href }) {
       <BoardCard title="Slipping customers" sub="Regular buyers with no bill in 45+ days" href={href("slipping")}>
         {!slip ? <CardLoading /> : !slip.rows?.length ? <CardEmpty text="None slipping" /> : (
           <>
-            <div className="text-2xl font-semibold text-gray-900 mb-2">{slip.rows.length} <span className="text-sm font-normal text-gray-500">customers</span></div>
-            <ul className="flex flex-col gap-1 text-xs">
+            <div className="text-[24px] font-semibold tracking-tight text-gray-900 mb-2 tabular-nums">{slip.rows.length} <span className="text-[14px] font-normal text-gray-500">customers</span></div>
+            <ul className="flex flex-col gap-1 text-[13px]">
               {slip.rows.slice(0, 5).map((r) => (
                 <li key={r.party_code} className="flex justify-between gap-3">
                   <span className="truncate text-gray-700">{r.name || r.party_code}</span>

@@ -6,6 +6,8 @@ import { usePathname, useRouter } from "next/navigation";
 
 // Breadcrumbs in the admin top bar, as the route you took to this page:
 // Dashboard › Analysis › Customers › All customers › Kotler Pharma.
+// Pages opened from inside another page sit under it (entries' parent):
+// Dashboard › Users › Partners › Payments.
 //
 // Opening a page from the menu (sidebar or top bar) starts the route again
 // from where that page sits in the menu (Dashboard › SCM › Marg Stock).
@@ -108,6 +110,17 @@ const SUB_LABELS = {
   new: "New",
 };
 
+// A page and the pages above it, top first: an entry with a parent (a page
+// opened from inside another, like Partners › Payments) climbs to it, each
+// step a link; a menu entry in a sidebar group starts with the group's name.
+function lineage(entry, entries, seen = new Set()) {
+  if (!entry || seen.has(entry.href)) return [];
+  seen.add(entry.href);
+  const parent = entry.parent && entries.find((e) => e.href === entry.parent);
+  const above = parent ? lineage(parent, entries, seen) : entry.group ? [{ label: entry.group }] : [];
+  return [...above, { label: entry.label, href: entry.href, path: entry.href }];
+}
+
 // Where a page sits in the menu, as crumbs; the last one is the page itself.
 function menuCrumbs(pathname, entries, title) {
   const match = entries
@@ -115,8 +128,7 @@ function menuCrumbs(pathname, entries, title) {
     .sort((a, b) => b.href.length - a.href.length)[0];
   const crumbs = [{ label: "Dashboard", href: "/panel", path: "/panel" }];
   if (match) {
-    if (match.group) crumbs.push({ label: match.group });
-    crumbs.push({ label: match.label, href: match.href, path: match.href });
+    crumbs.push(...lineage(match, entries));
     const rest = pathname.slice(match.href.length).split("/").filter(Boolean);
     rest.forEach((seg, i) => {
       const last = i === rest.length - 1;

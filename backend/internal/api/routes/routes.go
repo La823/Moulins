@@ -1023,6 +1023,7 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	productStaff.HandleFunc("/products", products.CreateProductHandler(db, rdb)).Methods("POST")
 	productStaff.HandleFunc("/products/{id}/access", products.SetProductAccessHandler(db, rdb)).Methods("PUT")
 	productStaff.HandleFunc("/products/{id}/thumbnail", products.RegenerateThumbnailHandler(db, rdb)).Methods("POST")
+	productStaff.HandleFunc("/products/{id}/google-indexed", products.SetGoogleIndexedHandler(db)).Methods("PUT")
 	productStaff.HandleFunc("/partners/{id}/product-access/{productId}", products.SetPartnerProductAccessHandler(db, rdb)).Methods("PUT")
 	productStaff.HandleFunc("/partners/{id}/product-access/{productId}", products.RemovePartnerProductAccessHandler(db, rdb)).Methods("DELETE")
 	productStaff.HandleFunc("/product-licence-types", licencetypes.CreateHandler(db)).Methods("POST")

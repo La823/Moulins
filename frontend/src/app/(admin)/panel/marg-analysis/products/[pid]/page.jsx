@@ -57,8 +57,8 @@ export default function MargProductPage() {
     <>
       {back}
       <div className="mb-4">
-        <h2 className="text-lg font-semibold text-gray-800">{data.name || `Product ${data.product_pid}`}</h2>
-        <p className="text-xs text-gray-400 mt-0.5">{details}</p>
+        <h2 className="text-[20px] leading-7 font-semibold tracking-tight text-gray-900">{data.name || `Product ${data.product_pid}`}</h2>
+        <p className="text-[13px] text-gray-500 mt-0.5">{details}</p>
       </div>
 
       <PeriodBar period={period} setPeriod={setPeriod} includeCurrent={includeCurrent} setIncludeCurrent={setIncludeCurrent} />

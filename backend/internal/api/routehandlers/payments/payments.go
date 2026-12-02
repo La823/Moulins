@@ -118,7 +118,8 @@ func ListMineHandler(db *pgxpool.Pool) http.HandlerFunc {
 	}
 }
 
-// GET /admin/payments — every partner's payment submissions (staff, "payments" permission)
+// GET /admin/payments — every partner's payment submissions (staff, "payments" permission);
+// ?status=, ?search= (name or phone), ?user_id= (one partner)
 func ListAllHandler(db *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
@@ -133,6 +134,7 @@ func ListAllHandler(db *pgxpool.Pool) http.HandlerFunc {
 		filters := models.PaymentFilters{
 			Status: r.URL.Query().Get("status"),
 			Search: r.URL.Query().Get("search"),
+			UserID: r.URL.Query().Get("user_id"),
 		}
 
 		list, total, err := models.GetAllPayments(r.Context(), db, limit, (page-1)*limit, filters)

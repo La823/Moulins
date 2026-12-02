@@ -26,9 +26,12 @@ export function HsnResult({ result, compact = false }) {
 
   const LEVELS = { 2: "Chapter", 4: "Heading", 6: "Subheading", 8: "Tariff item" };
   const exact = result.found;
+  // compact: inside the product form; otherwise the HSN page, at reading size
+  const tag = compact ? "text-[10px]" : "text-[12px]";
+  const small = compact ? "text-[11px]" : "text-[13px]";
 
   return (
-    <div className={compact ? "text-xs" : "text-sm"}>
+    <div className={compact ? "text-xs" : "text-[15px]"}>
       <div
         className={`rounded-lg border px-3 py-2 ${
           exact ? "bg-green-50 border-green-100" : "bg-amber-50 border-amber-100"
@@ -36,11 +39,11 @@ export function HsnResult({ result, compact = false }) {
       >
         <div className="flex items-baseline gap-2 flex-wrap">
           <span className="font-mono font-semibold text-gray-900">{result.nearest.code}</span>
-          <span className="text-[10px] uppercase tracking-wide text-gray-400">
+          <span className={`${tag} uppercase tracking-wide text-gray-500`}>
             {LEVELS[result.nearest.level] || `${result.nearest.level}-digit`}
           </span>
           {!exact && (
-            <span className="text-[10px] text-amber-700">
+            <span className={`${tag} text-amber-700`}>
               closest match — {result.query} is not itself in the master
             </span>
           )}
@@ -55,7 +58,7 @@ export function HsnResult({ result, compact = false }) {
       {result.gst?.length > 0 && (
         <div className="mt-2">
           <div className="flex items-baseline gap-2 mb-1">
-            <span className="text-[10px] uppercase tracking-wide text-gray-400">
+            <span className={`${tag} uppercase tracking-wide text-gray-500`}>
               GST {result.gst_via && result.gst_via !== result.nearest.code && (
                 <span className="normal-case tracking-normal">
                   (published under {result.gst_via})
@@ -63,7 +66,7 @@ export function HsnResult({ result, compact = false }) {
               )}
             </span>
             {result.gst.length > 1 && (
-              <span className="text-[10px] text-amber-700">
+              <span className={`${tag} text-amber-700`}>
                 {result.gst.length} possible rates — depends on the goods
               </span>
             )}
@@ -78,7 +81,7 @@ export function HsnResult({ result, compact = false }) {
                 >
                   {g.igst == null ? "—" : `${g.igst}%`}
                 </span>
-                <span className="text-[11px] text-gray-600">
+                <span className={`${small} text-gray-700`}>
                   {g.description}
                   {g.cgst != null && g.sgst != null && (
                     <span className="text-gray-400">
@@ -100,7 +103,7 @@ export function HsnResult({ result, compact = false }) {
             .map((p) => (
               <li key={p.code} className="flex gap-2 text-gray-500 leading-snug">
                 <span className="font-mono text-gray-400 flex-shrink-0 w-20">{p.code}</span>
-                <span className="text-[11px]">{p.description}</span>
+                <span className={small}>{p.description}</span>
               </li>
             ))}
         </ul>

@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 // The navy header band of a redesigned admin page: an icon and title, the
 // page's actions, and below either tabs (with counts) or anything else the
 // page puts there (children), with a faint guilloche like the security print
@@ -47,10 +49,13 @@ export default function PageHeader({ icon: Icon, title, subtitle, above, actions
         {tabs && (
           <div className="relative px-3 sm:px-4 mt-3 flex flex-wrap items-center justify-between gap-3">
             <nav className="flex gap-1 overflow-x-auto no-scrollbar">
-              {tabs.map(({ k, label, icon: TabIcon, count }) => {
+              {tabs.map(({ k, label, icon: TabIcon, count, href }) => {
                 const on = active === k;
+                // a tab with an href is a link to its own page (sibling pages: the breadcrumb swaps, not grows)
+                const Tag = href ? Link : "button";
+                const props = href ? { href, "data-crumb": "replace" } : { type: "button", onClick: () => onTab(k) };
                 return (
-                  <button key={k} type="button" onClick={() => onTab(k)}
+                  <Tag key={k} {...props}
                     className={`relative inline-flex items-center gap-2 px-3.5 h-12 text-[14px] font-medium whitespace-nowrap transition-colors ${on ? "text-white" : "text-white/55 hover:text-white"}`}>
                     {TabIcon && <TabIcon className={`size-4 ${on ? "text-gold-300" : ""}`} />}
                     {label}
@@ -58,7 +63,7 @@ export default function PageHeader({ icon: Icon, title, subtitle, above, actions
                       <span className={`min-w-5 h-5 px-1.5 rounded-full text-[11px] font-bold flex items-center justify-center tabular-nums ${on ? "bg-gold-400 text-navy-950" : "bg-white/15 text-white/90"}`}>{count}</span>
                     )}
                     {on && <span className="absolute left-3 right-3 bottom-0 h-[3px] rounded-t-full bg-gold-400" />}
-                  </button>
+                  </Tag>
                 );
               })}
             </nav>

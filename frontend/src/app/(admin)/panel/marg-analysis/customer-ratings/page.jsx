@@ -96,8 +96,8 @@ export default function CustomerRatingsPage() {
     <div className="max-w-7xl">
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-gray-800">Customer Ratings</h2>
-          <p className="text-xs text-gray-400 mt-0.5">
+          <h2 className="text-[20px] leading-7 font-semibold tracking-tight text-gray-900">Customer ratings</h2>
+          <p className="text-[13px] text-gray-500 mt-0.5">
             Every customer since {fmtDate(data.from)} {data.from?.slice(0, 4)}, rated 0–100 from how many of our products they buy, how
             often and for how much. Profit is before GST, at each batch&apos;s purchase rate.{" "}
             <button type="button" className="text-teal-700 hover:underline" onClick={() => setShowHow((v) => !v)}>

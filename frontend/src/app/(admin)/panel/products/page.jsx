@@ -18,10 +18,12 @@ import {
   Package, Pencil, Plus, Tag, Trash2, Warehouse,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { fmtDate, today } from "@/lib/format";
 import PageHeader, { bandBtn, bandGhostBtn } from "@/components/admin/ui/PageHeader";
-import { Btn, Chip, Empty, Money, Popover, SearchBox, StatCard, cardCls, thCls, useToast } from "@/components/admin/ui/kit";
+import { Btn, Chip, DateField, Empty, Money, Popover, SearchBox, StatCard, cardCls, thCls, useToast } from "@/components/admin/ui/kit";
 import { BatchChip, CONTENT, CategoryPicker, ConfirmDialog, ContentMeter, expiringSoon, missingOf, needsContent } from "@/components/admin/products/ui";
 import NewProductDrawer from "@/components/admin/products/NewProductDrawer";
+import ProductsSections from "@/components/admin/products/ProductsSections";
 
 const PER_PAGE = 50;
 // summary cards; each filters the table
@@ -38,6 +40,7 @@ const SORTS = {
   stock: (p) => p.stock ?? -1,
   expiry: (p) => p.batch_exp || "9999",
   content: (p) => CONTENT.length - missingOf(p).length,
+  google: (p) => p.google_indexed_on || "0",
 };
 
 export default function AdminProducts() {
@@ -168,6 +171,18 @@ function ProductsPage() {
       say(e.message || "Could not change it", true);
     }
   };
+  // when Google indexed the product's page (Search Console); null clears it
+  const setIndexed = async (p, on) => {
+    const before = p.google_indexed_on;
+    patchRow(p.id, { google_indexed_on: on });
+    try {
+      await apiFetch(`/admin/products/${p.id}/google-indexed`, { method: "PUT", body: JSON.stringify({ indexed_on: on }) });
+      say(on ? `${p.name}: indexed on ${fmtDate(on)}.` : `${p.name}: marked not indexed.`);
+    } catch (e) {
+      patchRow(p.id, { google_indexed_on: before });
+      say(e.message || "Could not save it", true);
+    }
+  };
   const askHide = (p) =>
     setAsk({ title: `Hide ${p.name}?`, body: "Partners stop seeing it in the app and can't order it. You can show it again any time.", confirm: "Hide product", run: () => setActive(p, false) });
 
@@ -206,6 +221,7 @@ function ProductsPage() {
   return (
     <>
       <PageHeader
+        above={<ProductsSections here="/panel/products" />}
         icon={Package}
         title="Products"
         subtitle="The catalogue partners order from in the app: price, Marg batch, content and images."
@@ -297,13 +313,14 @@ function ProductsPage() {
                   <SortTh k="expiry" sort={sort} onSort={sortBy}>Current batch</SortTh>
                   <th className={`${thCls} text-left`}>Licence</th>
                   <SortTh k="content" sort={sort} onSort={sortBy}>Content</SortTh>
+                  <SortTh k="google" sort={sort} onSort={sortBy}>Google</SortTh>
                   <th className={`${thCls} text-left`}>Status</th>
                   <th className={`${thCls} w-10`} />
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {pageRows.map((p) => (
-                  <Row key={p.id} p={p} categories={categories} onCategory={toggleCategory} onHide={askHide} onShow={(x) => setActive(x, true)} onDelete={askDelete} />
+                  <Row key={p.id} p={p} categories={categories} onCategory={toggleCategory} onHide={askHide} onShow={(x) => setActive(x, true)} onDelete={askDelete} onIndexed={setIndexed} />
                 ))}
               </tbody>
             </table>
@@ -329,7 +346,7 @@ function ProductsPage() {
   );
 }
 
-function Row({ p, categories, onCategory, onHide, onShow, onDelete }) {
+function Row({ p, categories, onCategory, onHide, onShow, onDelete, onIndexed }) {
   const pct = p.mrp ? Math.round((p.price / p.mrp) * 100) : null;
   const mrpOff = p.batch_mrp != null && p.mrp != null && Math.abs(p.batch_mrp - p.mrp) > 0.5;
   return (
@@ -379,6 +396,7 @@ function Row({ p, categories, onCategory, onHide, onShow, onDelete }) {
       <td className="px-4 py-2.5 whitespace-nowrap"><BatchChip compact batch={p.batch} exp={p.batch_exp} stock={p.stock} /></td>
       <td className="px-4 py-2.5 whitespace-nowrap text-[13px]">{p.licence || <span className="text-amber-700">Not set</span>}</td>
       <td className="px-4 py-2.5 whitespace-nowrap"><ContentMeter p={p} /></td>
+      <td className="px-4 py-2.5 whitespace-nowrap"><GoogleIndexed p={p} onSet={onIndexed} /></td>
       <td className="px-4 py-2.5 whitespace-nowrap">
         {p.is_active ? (
           <span className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 text-[12px] font-medium">
@@ -418,6 +436,32 @@ function Row({ p, categories, onCategory, onHide, onShow, onDelete }) {
         </Popover>
       </td>
     </tr>
+  );
+}
+
+// When Google indexed the product's page: the date, or "Not indexed"; click to
+// set or clear it (from Search Console's URL inspection).
+function GoogleIndexed({ p, onSet }) {
+  const [d, setD] = useState(p.google_indexed_on || today());
+  const on = p.google_indexed_on;
+  return (
+    <Popover align="right" width="w-72" button={({ toggle }) => (
+      <button type="button" onClick={() => { setD(on || today()); toggle(); }} title="When Google indexed this product's page"
+        className={`inline-flex items-center gap-1 h-6 px-2 rounded-full text-[12px] font-medium ring-1 ring-inset ${on ? "bg-sky-50 text-sky-800 ring-sky-200 hover:bg-sky-100" : "bg-white text-gray-500 ring-gray-200 hover:bg-gray-50"}`}>
+        {on ? <><CircleCheck className="size-3" /> {fmtDate(on)}</> : "Not indexed"}
+      </button>
+    )}>
+      {({ close }) => (
+        <div className="space-y-3">
+          <div className="text-[13px] font-semibold text-gray-900">Indexed on Google</div>
+          <DateField value={d} onChange={setD} quick={[0, -1, -7]} postDatedHint={false} />
+          <div className="flex justify-between gap-2">
+            {on ? <Btn size="sm" onClick={() => { close(); onSet(p, null); }}>Not indexed</Btn> : <span />}
+            <Btn size="sm" variant="primary" disabled={!d} onClick={() => { close(); onSet(p, d); }}>Save</Btn>
+          </div>
+        </div>
+      )}
+    </Popover>
   );
 }
 

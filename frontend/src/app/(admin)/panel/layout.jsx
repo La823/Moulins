@@ -7,6 +7,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Breadcrumbs, { BreadcrumbProvider } from "@/components/admin/Breadcrumbs";
+import PageSearch from "@/components/admin/PageSearch";
 import LiveNotifications from "@/components/LiveNotifications";
 
 const ICONS = {
@@ -171,27 +172,17 @@ const ICONS = {
 // sidebar all the time.
 const NAV_ITEMS = [
   { label: "Dashboard", href: "/panel", icon: ICONS.dashboard },
-  {
-    label: "Products",
-    icon: ICONS.box,
-    group: [
-      { label: "Products", href: "/panel/products", permission: "products_view" },
-      { label: "Licence Types", href: "/panel/licence-types", permission: "products_view" },
-      { label: "Warehouse Zones", href: "/panel/warehouse-zones", permission: "products_view" },
-      { label: "HSN Search", href: "/panel/hsn-search", permission: "products_view" },
-      { label: "HSN Codes & GST", href: "/panel/hsn-codes", permission: "products_view" },
-      { label: "Marg Products", href: "/panel/marg-products", permission: "marg_master_view" },
-    ],
-  },
+  // Marg Products and the product lists (codes, licences, HSN) open from inside Products
+  { label: "Products", href: "/panel/products", permission: "products_view", icon: ICONS.box },
   { label: "Orders", href: "/panel/orders", permission: "orders_view", icon: ICONS.orders },
-  { label: "Packing", href: "/panel/packing", permission: "packing_edit", icon: ICONS.orders },
+  // opens from the Orders page; listed here only for packers who can't see Orders
+  { label: "Packing", href: "/panel/packing", permission: "packing_edit", hideWith: "orders_view", icon: ICONS.orders },
   { label: "Quotations", href: "/panel/quotations", permission: ["quotations_view", "quotations_edit"], icon: ICONS.orders },
-  { label: "Payments", href: "/panel/payments", permission: "payments_view", icon: ICONS.payments },
-  { label: "Marg Bills", href: "/panel/marg-bills", permission: "marg_bills_view", icon: ICONS.orders },
-  { label: "All Bills", href: "/panel/all-bills", permission: "marg_bills_view", icon: ICONS.orders },
+  // opens from the Partners page and the Dashboard; listed here only for those who can't see Partners
+  { label: "Payments", href: "/panel/users/payments", permission: "payments_view", hideWith: "partners_view", icon: ICONS.payments },
   { label: "Day Book 2025-26", href: "/panel/marg-daybook", permission: "marg_accounts_view", icon: ICONS.orders },
-  { label: "Analysis", href: "/panel/marg-analysis", permission: "marg_analysis_view", icon: ICONS.analysis },
-  { label: "Customer Ratings", href: "/panel/marg-analysis/customer-ratings", permission: "marg_analysis_view", icon: ICONS.analysis },
+  // sales, customers, suppliers, products, customer ratings and every Marg bill, as tabs inside
+  { label: "Analysis", href: "/panel/marg-analysis", permission: ["marg_analysis_view", "marg_bills_view", "freight_bills_view"], icon: ICONS.analysis },
   // Government websites' notices (CDSCO, CBIC GST, GST Council, DoP), for every admin and staff member.
   { label: "Official Updates", href: "/panel/official-updates", icon: ICONS.learning },
   { label: "Cheque Register", href: "/panel/cheque-register", adminOnly: true, icon: ICONS.orders },
@@ -210,26 +201,35 @@ const NAV_ITEMS = [
       { label: "Product Specifications", href: "/panel/product-specifications", permission: "purchase_orders_view" },
       { label: "Set Product Specs", href: "/panel/po-specifications", permission: "purchase_orders_view" },
       { label: "Manufacturers", href: "/panel/manufacturers", permission: "manufacturers_view" },
+      // the transporters (by mode) orders ship with and freight bills are from
+      { label: "Transports", href: "/panel/transports", permission: "transports_edit" },
     ],
   },
-  { label: "Transports", href: "/panel/transports", permission: "transports_edit", icon: ICONS.truck },
-  // the dispatch team's freight bills (added in the MPPL Team app)
-  { label: "Freight Bills", href: "/panel/freight-bills", permission: "freight_bills_view", icon: ICONS.truck },
+  {
+    // the people who work here: staff (attendance opens from Employees), the
+    // dispatch team, admins, and each employee's own attendance and leave
+    label: "Team",
+    href: "/panel/team", // the group's own page: every Team page with what's waiting
+    icon: ICONS.employees,
+    group: [
+      { label: "Employees", href: "/panel/employees", permission: "employees_view" },
+      { label: "Dispatch Team", href: "/panel/dispatch-team", permission: "employees_view" },
+      { label: "Admins", href: "/panel/admins", permission: "admins_view" },
+      { label: "My Attendance", href: "/panel/my-attendance", employeeOnly: true },
+      { label: "My Leaves & Missed Punch", href: "/panel/my-leaves", employeeOnly: true },
+    ],
+  },
   {
     label: "Users",
     icon: ICONS.partners,
     group: [
       { label: "Partners", href: "/panel/users", permission: "partners_view" },
       { label: "Visitors", href: "/panel/visitors", permission: "partners_view" },
-      { label: "Partnership Requests", href: "/panel/partnership-requests", permission: "partners_view" },
-      { label: "Employees", href: "/panel/employees", permission: "employees_view" },
-      { label: "Dispatch Team", href: "/panel/dispatch-team", permission: "employees_view" },
-      { label: "Admins", href: "/panel/admins", permission: "admins_view" },
-      { label: "Deletion Requests", href: "/panel/deletion-requests", permission: "deletion_requests_view" },
-      { label: "Partner Map", href: "/panel/partners-map", permission: "partners_view" },
-      { label: "Product Visibility", href: "/panel/product-visibility", permission: "partners_view" },
+      // opens from the Partners page; listed here only for those who can't see Partners
+      { label: "Deletion Requests", href: "/panel/users/deletion-requests", permission: "deletion_requests_view", hideWith: "partners_view" },
       { label: "Doctors Map", href: "/panel/doctors-map", permission: "partners_view" },
-      { label: "Marg Parties", href: "/panel/marg-parties", permission: "marg_master_view" },
+      // opens from the Partners page; listed here only for those who can't see Partners
+      { label: "Marg Parties", href: "/panel/marg-parties", permission: "marg_master_view", hideWith: "partners_view" },
       { label: "Marg Accounts", href: "/panel/marg-ledger", permission: "marg_accounts_view" },
     ],
   },
@@ -247,11 +247,9 @@ const NAV_ITEMS = [
     icon: ICONS.others,
     group: [
       { label: "Assignments", href: "/panel/assignments", permission: "assignments_view" },
-      { label: "Attendance", href: "/panel/attendance", permission: "etime_view" },
-      { label: "My Attendance", href: "/panel/my-attendance", employeeOnly: true },
-      { label: "My Leaves & Missed Punch", href: "/panel/my-leaves", employeeOnly: true },
       { label: "Meetings", href: "/panel/meetings", permission: "meetings_view" },
-      { label: "Requests", href: "/panel/requests", permission: "requests_view" },
+      // opens from the Partners page (Requests); listed here only for those who can't see Partners
+      { label: "Requests", href: "/panel/users/requests?kind=app", permission: "requests_view", hideWith: "partners_view" },
       { label: "Careers", href: "/panel/careers", permission: "careers_view" },
       { label: "Product Assistant", href: "/panel/product-assistant", adminOnly: true },
       { label: "Stock Agent", href: "/panel/stock-agent", adminOnly: true },
@@ -263,6 +261,7 @@ const NAV_ITEMS = [
 // the label revealed as a tooltip on hover. Add more standalone top-level
 // links here over time without crowding the sidebar.
 const TOP_NAV_ITEMS = [
+  { label: "Attendance", href: "/panel/attendance", permission: "etime_view", icon: ICONS.attendance },
   { label: "Messages", href: "/panel/chat", icon: ICONS.messages },
   { label: "Learning", href: "/panel/learning", permission: "learning_view", icon: ICONS.learning },
   { label: "Settings", href: "/panel/settings", permission: "settings_view", icon: ICONS.settings },
@@ -307,15 +306,63 @@ const TOP_DROPDOWNS = [
   },
 ];
 
-// Every menu entry with the group it sits in, for the breadcrumbs: the
-// sidebar first, then the top bar.
-const BREADCRUMB_ENTRIES = [
+// Pages that open from inside another page rather than the menu, each under
+// its parent page — for the breadcrumbs (Dashboard › Users › Partners ›
+// Payments, every step a link) and the page search. keywords: other words
+// people look for it by (its old name, what's on it).
+const INNER_PAGES = [
+  // Products
+  { href: "/panel/products/codes", label: "Inventory codes & zones", parent: "/panel/products", permission: "products_view", keywords: "warehouse zones sku form codes inventory code" },
+  { href: "/panel/products/licences", label: "Licence types", parent: "/panel/products", permission: "products_view", keywords: "license drug food cosmetic" },
+  { href: "/panel/products/hsn", label: "HSN & GST", parent: "/panel/products", permission: "products_view", keywords: "hsn search hsn codes gst rates tax lookup" },
+  { href: "/panel/products/visibility", label: "Visibility", parent: "/panel/products", permission: "partners_view", keywords: "product visibility hide exclusive who sees" },
+  { href: "/panel/marg-products", label: "Marg Products", parent: "/panel/products", permission: "marg_master_view", keywords: "marg item master batches stock" },
+  // Orders
+  { href: "/panel/orders/new", label: "New order", parent: "/panel/orders", permission: "orders_edit", keywords: "create order place order" },
+  { href: "/panel/orders/drafts", label: "Unfinished orders", parent: "/panel/orders", permission: "orders_edit", keywords: "drafts saved orders" },
+  { href: "/panel/packing", label: "Packing", parent: "/panel/orders", permission: "packing_edit", keywords: "dispatch pack to pack packed" },
+  // Analysis
+  { href: "/panel/marg-analysis/daily", label: "Day to day", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "daily sales today" },
+  { href: "/panel/marg-analysis/net-sales", label: "Sales", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "net sales month by month credit notes" },
+  { href: "/panel/marg-analysis/freight", label: "Freight", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "freight charges" },
+  { href: "/panel/marg-analysis/customers", label: "Customers", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "customer analysis top customers slipping cities" },
+  { href: "/panel/marg-analysis/customer-ratings", label: "Customer ratings", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "ratings score h-index loyalty" },
+  { href: "/panel/marg-analysis/suppliers", label: "Suppliers & purchases", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "purchases suppliers manufacturers" },
+  { href: "/panel/marg-analysis/products", label: "Product sales", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "products ranking rising falling not selling" },
+  { href: "/panel/marg-analysis/years", label: "Year by year", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "years compare financial year" },
+  { href: "/panel/marg-analysis/bills", label: "Bills", parent: "/panel/marg-analysis", permission: "marg_bills_view", keywords: "marg bills all bills invoices sale bills purchase bills credit notes" },
+  { href: "/panel/marg-analysis/freight-bills", label: "Freight bills", parent: "/panel/marg-analysis", permission: "freight_bills_view", keywords: "transporter bills freight charges dispatch" },
+  // Partners
+  { href: "/panel/users/requests", label: "Requests", parent: "/panel/users", permission: ["partners_view", "requests_view"], keywords: "partnership requests become a partner partner requests app requests" },
+  { href: "/panel/users/payments", label: "Payments", parent: "/panel/users", permission: "payments_view", keywords: "payment screenshots verify payments" },
+  { href: "/panel/users/deletion-requests", label: "Deletion requests", parent: "/panel/users", permission: "deletion_requests_view", keywords: "delete account remove account" },
+  { href: "/panel/marg-parties", label: "Marg Parties", parent: "/panel/users", permission: "marg_master_view", keywords: "ledger accounts marg party rid" },
+  { href: "/panel/users?view=map", label: "Partner map", parent: "/panel/users", permission: "partners_view", keywords: "map partners map states cities" },
+  // Employees
+  { href: "/panel/attendance", label: "Attendance", parent: "/panel/employees", permission: "etime_view", keywords: "etime punch late fingerprint" },
+];
+
+// Every page with where it sits, for the breadcrumbs: the inner pages first
+// (they name their parent), then the sidebar, then the top bar.
+const BREADCRUMB_ENTRIES = dedupe([
+  ...INNER_PAGES.filter((e) => !e.href.includes("?")),
   ...NAV_ITEMS.flatMap((item) =>
-    item.group ? item.group.map((c) => ({ href: c.href, label: c.label, group: item.label })) : [{ href: item.href, label: item.label }]
+    item.group
+      ? [
+          // a group with a page of its own: its pages climb to it (Team › Employees)
+          ...(item.href ? [{ href: item.href, label: item.label }] : []),
+          ...item.group.map((c) => (item.href ? { href: c.href, label: c.label, parent: item.href } : { href: c.href, label: c.label, group: item.label })),
+        ]
+      : [{ href: item.href, label: item.label }]
   ),
   ...TOP_NAV_ITEMS.map((item) => ({ href: item.href, label: item.label })),
   ...TOP_DROPDOWNS.flatMap((d) => d.items.map((c) => ({ href: c.href, label: c.label, group: d.label }))),
-].filter((e) => e.href?.startsWith("/panel"));
+].filter((e) => e.href?.startsWith("/panel")));
+
+function dedupe(list) {
+  const seen = new Set();
+  return list.filter((e) => (seen.has(e.href) ? false : (seen.add(e.href), true)));
+}
 
 export default function AdminLayout({ children }) {
   const { user, logout } = useAuth();
@@ -330,6 +377,8 @@ export default function AdminLayout({ children }) {
   const userPermissions = user?.permissions || [];
 
   const canSee = (item) => {
+    // hideWith: reached from another page this user can open, so not listed
+    if (item.hideWith && (isAdmin || userPermissions.includes(item.hideWith))) return false;
     if (item.adminOnly) return isAdmin;
     if (item.employeeOnly) return !isAdmin;
     // permission: one key, or a list of which any one will do
@@ -346,6 +395,36 @@ export default function AdminLayout({ children }) {
   ).filter((item) => (item.group ? item.group.length > 0 : canSee(item)));
 
   const visibleTopNavItems = TOP_NAV_ITEMS.filter(canSee);
+
+  // every page this user can open, with where it lives, for the page search
+  const searchPages = (() => {
+    const byHref = new Map(BREADCRUMB_ENTRIES.map((e) => [e.href, e]));
+    const whereOf = (e) => {
+      const up = [];
+      let cur = e.parent && byHref.get(e.parent);
+      for (let i = 0; cur && i < 5; i++) {
+        up.unshift(cur.label);
+        if (!cur.parent && cur.group) up.unshift(cur.group);
+        cur = cur.parent && byHref.get(cur.parent);
+      }
+      return up.join(" › ");
+    };
+    const out = [
+      ...INNER_PAGES.filter(canSee).map((e) => ({ href: e.href, label: e.label, where: whereOf(e), keywords: e.keywords })),
+      ...NAV_ITEMS.flatMap((item) =>
+        item.group
+          ? [
+              ...(item.href && item.group.some(canSee) ? [{ href: item.href, label: item.label, where: "Sidebar", keywords: item.group.map((c) => c.label).join(" ") }] : []),
+              ...item.group.filter(canSee).map((c) => ({ href: c.href, label: c.label, where: `Sidebar › ${item.label}` })),
+            ]
+          : canSee(item) ? [{ href: item.href, label: item.label, where: "Sidebar" }] : [],
+      ),
+      ...TOP_NAV_ITEMS.filter(canSee).map((i) => ({ href: i.href, label: i.label, where: "Top bar" })),
+      ...TOP_DROPDOWNS.flatMap((d) => d.items.filter(canSee).map((c) => ({ href: c.href, label: c.label, where: `Top bar › ${d.label}` }))),
+    ];
+    // inner pages come first, so a page also in the menu keeps its real home
+    return dedupe(out);
+  })();
 
   const visibleTopDropdowns = TOP_DROPDOWNS.map((d) => ({ ...d, items: d.items.filter(canSee) })).filter(
     (d) => d.items.length > 0
@@ -365,7 +444,7 @@ export default function AdminLayout({ children }) {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [openDropdown]);
 
-  const groupIsActive = (item) => item.group.some((child) => isActive(child.href));
+  const groupIsActive = (item) => (item.href && isActive(item.href)) || item.group.some((child) => isActive(child.href));
 
   const [openGroups, setOpenGroups] = useState(() => {
     const initial = {};
@@ -420,6 +499,23 @@ export default function AdminLayout({ children }) {
                 const active = groupIsActive(item);
                 return (
                   <div key={item.label}>
+                    {item.href ? (
+                      // a group with its own page: the name opens the page,
+                      // the chevron opens its quick links
+                      <div className={`w-full flex items-center rounded-lg text-sm font-medium transition-colors ${
+                        isActive(item.href) || (active && !open) ? "bg-white/10 text-white" : "text-gray-400 hover:text-white hover:bg-white/5"
+                      }`}>
+                        <Link href={item.href} className="flex-1 min-w-0 flex items-center gap-3 px-3 py-2.5">
+                          <span className="flex-shrink-0">{item.icon}</span>
+                          <span className="hidden group-hover:inline whitespace-nowrap">{item.label}</span>
+                        </Link>
+                        <button type="button" onClick={() => toggleGroup(item.label)} aria-expanded={open}
+                          aria-label={open ? `Hide ${item.label} links` : `Show ${item.label} links`} title={open ? "Hide links" : "Show links"}
+                          className="hidden group-hover:flex items-center justify-center size-8 mr-1 rounded-md text-gray-400 hover:text-white hover:bg-white/10">
+                          <span className={`transition-transform ${open ? "rotate-90" : ""}`}>{ICONS.chevron}</span>
+                        </button>
+                      </div>
+                    ) : (
                     <button
                       onClick={() => toggleGroup(item.label)}
                       className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
@@ -436,6 +532,7 @@ export default function AdminLayout({ children }) {
                         {ICONS.chevron}
                       </span>
                     </button>
+                    )}
                     {open && (
                       <div className="hidden group-hover:block mt-1 ml-4 pl-4 border-l border-gray-800 space-y-1">
                         {item.group.map((child) => {
@@ -526,6 +623,7 @@ export default function AdminLayout({ children }) {
               </svg>
             </button>
             <Breadcrumbs entries={BREADCRUMB_ENTRIES} />
+            <PageSearch pages={searchPages} />
             {visibleTopDropdowns.map((dropdown) => {
               const open = openDropdown === dropdown.label;
               return (
@@ -663,14 +761,27 @@ function MobileMenu({ onClose, navItems, topDropdowns, topItems, isActive, openG
           {groups.map((item) => {
             if (item.group) {
               const open = !!openGroups[item.label];
-              const active = item.group.some((c) => isActive(c.href));
+              const active = (item.href && isActive(item.href)) || item.group.some((c) => isActive(c.href));
               return (
                 <div key={`g-${item.label}`}>
+                  {item.href ? (
+                    <div className={`w-full ${linkClass(isActive(item.href) || (active && !open))} !p-0`}>
+                      <Link href={item.href} onClick={onClose} className="flex-1 flex items-center gap-3 px-3 py-2.5">
+                        <span className="flex-shrink-0">{item.icon}</span>
+                        <span className="flex-1 text-left">{item.label}</span>
+                      </Link>
+                      <button type="button" onClick={() => toggleGroup(item.label)} aria-expanded={open} aria-label={`Show ${item.label} links`}
+                        className="flex items-center justify-center size-10 rounded-md hover:bg-white/10">
+                        <span className={`transition-transform ${open ? "rotate-90" : ""}`}>{ICONS.chevron}</span>
+                      </button>
+                    </div>
+                  ) : (
                   <button onClick={() => toggleGroup(item.label)} aria-expanded={open} className={`w-full ${linkClass(active && !open)}`}>
                     <span className="flex-shrink-0">{item.icon}</span>
                     <span className="flex-1 text-left">{item.label}</span>
                     <span className={`transition-transform ${open ? "rotate-90" : ""}`}>{ICONS.chevron}</span>
                   </button>
+                  )}
                   {open && (
                     <div className="mt-1 ml-4 pl-4 border-l border-gray-800 space-y-1">
                       {item.group.map((child) => (

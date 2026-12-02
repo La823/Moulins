@@ -48,6 +48,8 @@ type tableRow struct {
 	Stock     *float64 `json:"stock"`
 	Batches   int      `json:"batches"`
 	UpdatedAt string   `json:"updated_at"`
+	// when Google indexed the public page (YYYY-MM-DD, IST); null: not indexed
+	GoogleIndexedOn *string `json:"google_indexed_on"`
 }
 
 const tableSQL = `
@@ -82,7 +84,8 @@ SELECT p.id::text, p.product_id, p.name, p.price::float8, p.mrp::float8, p.moq, 
        coalesce(trim(p.safety_information), '') <> '', coalesce(trim(p.edetailing), '') <> '',
        coalesce(p.audio_key, '') <> '',
        b.curbatch, NULLIF(trim(b.exp), ''), b.mrp::float8, b.total_stock::float8, coalesce(b.n, 0)::int,
-       to_char(p.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS')
+       to_char(p.updated_at, 'YYYY-MM-DD"T"HH24:MI:SS'),
+       to_char(p.google_indexed_at AT TIME ZONE 'Asia/Kolkata', 'YYYY-MM-DD')
 FROM products p
 LEFT JOIN product_licence_types lt ON lt.id = p.licence_type_id
 LEFT JOIN product_forms f ON f.id = p.product_form_id
@@ -108,7 +111,7 @@ func loadTable(ctx context.Context, db *pgxpool.Pool) ([]tableRow, error) {
 			&t.Form, &t.MargCode, &t.InventoryCode, &t.LicenceID, &t.Licence, &t.Zone,
 			&t.Categories, &t.Tags, &thumbKey, &t.Images, &t.VisualAids, &t.HasCardThumb,
 			&desc, &benefits, &ingr, &dir, &safety, &edet, &audio,
-			&t.Batch, &exp, &t.BatchMRP, &t.Stock, &t.Batches, &t.UpdatedAt); err != nil {
+			&t.Batch, &exp, &t.BatchMRP, &t.Stock, &t.Batches, &t.UpdatedAt, &t.GoogleIndexedOn); err != nil {
 			return nil, err
 		}
 		if thumbKey != nil && *thumbKey != "" {

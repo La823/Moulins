@@ -61,6 +61,7 @@ func GetPaymentsByUser(ctx context.Context, db *pgxpool.Pool, userID uuid.UUID) 
 type PaymentFilters struct {
 	Status string
 	Search string
+	UserID string // one partner's payments (the partner page); "" = everyone
 }
 
 func GetAllPayments(ctx context.Context, db *pgxpool.Pool, limit, offset int, filters PaymentFilters) ([]Payment, int, error) {
@@ -76,6 +77,11 @@ func GetAllPayments(ctx context.Context, db *pgxpool.Pool, limit, offset int, fi
 	if filters.Search != "" {
 		where += fmt.Sprintf(" AND (u.username ILIKE $%d OR u.phone_number ILIKE $%d)", argIdx, argIdx)
 		args = append(args, "%"+filters.Search+"%")
+		argIdx++
+	}
+	if filters.UserID != "" {
+		where += fmt.Sprintf(" AND p.user_id::text = $%d", argIdx)
+		args = append(args, filters.UserID)
 		argIdx++
 	}
 

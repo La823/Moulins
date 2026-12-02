@@ -7,6 +7,7 @@ import { apiFetch } from "@/lib/api";
 import { fmtMoney } from "@/components/admin/MargBills";
 import { PeriodBar, fmtMonth } from "@/components/admin/MargPeriod";
 import { rememberQuery } from "@/components/admin/Breadcrumbs";
+import { cardCls, inputCls } from "@/components/admin/ui/kit";
 
 // Shared pieces of the Analysis pages: the home page (three blocks), each
 // block's board of cards, and each card's full report page. Every setting
@@ -106,12 +107,13 @@ export function apiSettings(s, base = {}) {
 
 export function GSTToggle({ withGST, setWithGST }) {
   return (
-    <div className="flex rounded-lg border border-gray-200 overflow-hidden text-xs shrink-0">
+    <div className="inline-flex p-0.5 rounded-lg bg-gray-100 border border-gray-200/70 shrink-0">
       {[[false, "Without GST"], [true, "With GST"]].map(([v, label]) => (
         <button
           key={label}
+          type="button"
           onClick={() => setWithGST(v)}
-          className={`px-3 py-1.5 ${withGST === v ? "bg-gray-900 text-white" : "bg-white text-gray-600 hover:bg-gray-50"}`}
+          className={`h-8 px-3 rounded-md text-[13px] font-medium transition-all ${withGST === v ? "bg-white text-gray-900 shadow-sm ring-1 ring-gray-200" : "text-gray-600 hover:text-gray-900"}`}
         >
           {label}
         </button>
@@ -127,8 +129,8 @@ export function AnalysisHeader({ title, note, s, period = true }) {
     <>
       <div className="mb-4 flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
-          <h2 className="text-lg font-semibold text-gray-800">{title}</h2>
-          {note && <p className="text-xs text-gray-400 mt-0.5 max-w-3xl">{note}</p>}
+          <h2 className="text-[20px] leading-7 font-semibold tracking-tight text-gray-900">{title}</h2>
+          {note && <p className="text-[13px] text-gray-500 mt-0.5 max-w-3xl">{note}</p>}
         </div>
         <GSTToggle withGST={s.withGST} setWithGST={s.setWithGST} />
       </div>
@@ -153,14 +155,14 @@ export function BoardCard({ title, sub, href, children, wide = false }) {
   return (
     <Link
       href={href}
-      className={`group bg-white rounded-xl border border-gray-200 p-4 flex flex-col hover:border-gray-400 hover:shadow-sm transition ${wide ? "lg:col-span-2" : ""}`}
+      className={`group ${cardCls} p-5 flex flex-col hover:border-gray-300 hover:shadow-md transition ${wide ? "lg:col-span-2" : ""}`}
     >
       <div className="flex items-start justify-between gap-3 mb-3">
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-gray-900">{title}</h3>
-          {sub && <p className="text-xs text-gray-400 mt-0.5">{sub}</p>}
+          <h3 className="text-[15px] font-semibold text-gray-900">{title}</h3>
+          {sub && <p className="text-[13px] text-gray-500 mt-0.5">{sub}</p>}
         </div>
-        <span className="text-xs text-gray-400 group-hover:text-gray-900 whitespace-nowrap">Open →</span>
+        <span className="text-[13px] font-medium text-gray-400 group-hover:text-indigo-700 whitespace-nowrap">Open →</span>
       </div>
       <div className="flex-1 min-w-0">{children}</div>
     </Link>
@@ -183,20 +185,20 @@ export function useFetch(url, fallback) {
 }
 
 export function CardLoading() {
-  return <div className="h-24 flex items-center justify-center text-xs text-gray-300">Loading…</div>;
+  return <div className="h-24 rounded-lg bg-gray-50 animate-pulse" aria-label="Loading" />;
 }
 
 export function CardEmpty({ text = "Nothing yet" }) {
-  return <div className="h-24 flex items-center justify-center text-xs text-gray-400">{text}</div>;
+  return <div className="h-24 flex items-center justify-center text-[13px] text-gray-500">{text}</div>;
 }
 
 // Headline figures in a row (inside cards and blocks).
 export function Stat({ label, value, sub }) {
   return (
     <div className="min-w-0">
-      <div className="text-[11px] text-gray-500 truncate">{label}</div>
-      <div className="text-lg font-semibold text-gray-900 leading-tight truncate">{value}</div>
-      {sub && <div className="text-[11px] text-gray-400 truncate">{sub}</div>}
+      <div className="text-[12px] font-medium text-gray-500 truncate">{label}</div>
+      <div className="text-[20px] font-semibold tracking-tight text-gray-900 leading-7 truncate tabular-nums">{value}</div>
+      {sub && <div className="text-[12px] text-gray-500 truncate">{sub}</div>}
     </div>
   );
 }
@@ -213,7 +215,7 @@ export function BarList({ rows, max, fmt = shortMoney }) {
   return (
     <ul className="flex flex-col gap-1.5">
       {rows.map((r) => (
-        <li key={r.key} title={`${r.label}: ${fmtMoney(r.value)}`} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 items-center text-xs">
+        <li key={r.key} title={`${r.label}: ${fmtMoney(r.value)}`} className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-3 items-center text-[13px]">
           <span className="truncate text-gray-700">{r.label}</span>
           <span className="text-gray-900 font-medium tabular-nums">{fmt(r.value)}</span>
           <span className="col-span-2 h-1.5 rounded-full bg-gray-100 overflow-hidden">
@@ -245,7 +247,7 @@ export function Sparkline({ months, field, fmt = shortMoney, height = 48 }) {
           <rect key={m.month} x={x(i) - W / months.length / 2} y={0} width={W / months.length} height={H} fill="transparent" onMouseEnter={() => setHover(i)} />
         ))}
       </svg>
-      <div className="text-[11px] text-gray-500 mt-1 tabular-nums">
+      <div className="text-[12px] text-gray-500 mt-1 tabular-nums">
         {fmtMonth(months[h].month)}: <span className="text-gray-900 font-medium">{fmt(vals[h])}</span>
       </div>
     </div>
@@ -264,7 +266,7 @@ export function MonthDelta({ months, field }) {
   const pct = ((a - b) / b) * 100;
   const up = pct >= 0;
   return (
-    <span className={`text-xs whitespace-nowrap ${up ? "text-green-700" : "text-red-600"}`} title={`${fmtMonth(done[done.length - 1].month)} vs ${fmtMonth(done[done.length - 2].month)}`}>
+    <span className={`text-[13px] font-medium whitespace-nowrap ${up ? "text-emerald-700" : "text-red-600"}`} title={`${fmtMonth(done[done.length - 1].month)} vs ${fmtMonth(done[done.length - 2].month)}`}>
       {up ? "▲" : "▼"} {Math.abs(pct).toFixed(0)}% {up ? "up" : "down"} in {fmtMonth(done[done.length - 1].month).split(" ")[0]}
     </span>
   );
@@ -287,13 +289,13 @@ export function SplitBar({ parts, fmt = shortMoney }) {
           />
         ))}
       </div>
-      <ul className="mt-3 flex flex-col gap-1 text-xs">
+      <ul className="mt-3 flex flex-col gap-1 text-[13px]">
         {parts.map((p) => (
           <li key={p.key} className="flex items-center gap-2">
             <span className="inline-block w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: p.color }} />
             <span className="text-gray-700 flex-1 truncate">{p.label}</span>
             <span className="text-gray-900 font-medium tabular-nums">{fmt(p.value)}</span>
-            <span className="text-gray-400 tabular-nums w-9 text-right">{Math.round((100 * p.value) / total)}%</span>
+            <span className="text-gray-500 tabular-nums w-9 text-right">{Math.round((100 * p.value) / total)}%</span>
           </li>
         ))}
       </ul>
@@ -312,9 +314,9 @@ export function SearchBox({ value, onSearch, placeholder }) {
         value={input}
         onChange={(e) => setInput(e.target.value)}
         placeholder={placeholder}
-        className="px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 w-full sm:w-64"
+        className={`${inputCls} sm:w-72`}
       />
-      <button type="submit" className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800">Search</button>
+      <button type="submit" className="h-10 px-4 bg-navy-900 text-white rounded-lg text-[14px] font-medium hover:bg-navy-800">Search</button>
     </form>
   );
 }
@@ -335,15 +337,15 @@ export function LoadMore({ shown, total, loading, onMore }) {
     return () => io.disconnect();
   }, [more, loading, onMore, shown]);
   return (
-    <div ref={ref} className="flex items-center justify-between gap-3 px-4 py-3 border-t border-gray-100 text-xs text-gray-500">
+    <div ref={ref} className="flex items-center justify-between gap-3 px-4 py-3 border-t border-gray-100 text-[13px] text-gray-600">
       <span>Showing {shown.toLocaleString("en-IN")} of {total.toLocaleString("en-IN")}</span>
       {more ? (
         <button onClick={onMore} disabled={loading}
-          className="px-3 py-1.5 font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 disabled:opacity-50">
+          className="h-8 px-3 font-medium text-gray-800 bg-white border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-50">
           {loading ? "Loading…" : `Load ${Math.min(PAGE, total - shown)} more`}
         </button>
       ) : (
-        <span className="text-gray-400">That&apos;s all</span>
+        <span className="text-gray-500">That&apos;s all</span>
       )}
     </div>
   );
@@ -353,7 +355,7 @@ export function Pager({ page, total, pageSize, onPage }) {
   const pages = Math.max(1, Math.ceil(total / pageSize));
   return (
     <div className="flex items-center justify-between mt-4">
-      <p className="text-xs text-gray-400">Page {page} of {pages}</p>
+      <p className="text-[13px] text-gray-600 tabular-nums">Page {page} of {pages}</p>
       <div className="flex gap-2">
         <button onClick={() => onPage(Math.max(1, page - 1))} disabled={page <= 1}
           className="px-3 py-1.5 text-xs font-medium text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200 disabled:opacity-40 disabled:cursor-not-allowed">Previous</button>
@@ -367,11 +369,11 @@ export function Pager({ page, total, pageSize, onPage }) {
 export function PartyCell({ code, name, city, partnerId }) {
   return (
     <td className="px-4 py-3">
-      <Link href={`/panel/marg-ledger/${encodeURIComponent(code)}`} className="text-gray-900 hover:underline">{name || code}</Link>
-      <div className="text-xs text-gray-400 flex items-center gap-1.5 flex-wrap">
+      <Link href={`/panel/marg-ledger/${encodeURIComponent(code)}`} className="font-medium text-gray-900 hover:text-indigo-700">{name || code}</Link>
+      <div className="text-[12px] text-gray-500 flex items-center gap-1.5 flex-wrap">
         {code}{city ? ` · ${city}` : ""}
         {partnerId && (
-          <Link href={`/panel/users/${partnerId}`} className="text-[10px] px-1.5 py-0.5 rounded-full bg-green-50 text-green-700 hover:underline">Partner</Link>
+          <Link href={`/panel/users/${partnerId}`} className="text-[11px] font-medium px-1.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 hover:underline">Partner</Link>
         )}
       </div>
     </td>
@@ -382,13 +384,13 @@ export function PartyCell({ code, name, city, partnerId }) {
 // relies on colour alone.
 export function Trend({ last3, prev3 }) {
   if (!prev3 && !last3) return <span className="text-gray-300">—</span>;
-  if (!prev3) return <span className="text-xs text-gray-500">New</span>;
+  if (!prev3) return <span className="text-[13px] text-gray-600">New</span>;
   const pct = ((last3 - prev3) / prev3) * 100;
   const up = pct >= 0;
   return (
     <span
       title={`Last 3 months ${money0(last3)} vs the 3 before ${money0(prev3)} (the current month is still running)`}
-      className={`text-xs whitespace-nowrap ${up ? "text-green-700" : "text-red-600"}`}
+      className={`text-[13px] font-medium whitespace-nowrap ${up ? "text-emerald-700" : "text-red-600"}`}
     >
       {up ? "▲" : "▼"} {Math.abs(pct).toFixed(0)}% {up ? "up" : "down"}
     </span>
@@ -396,15 +398,15 @@ export function Trend({ last3, prev3 }) {
 }
 
 export function Empty({ text }) {
-  return <div className="bg-white rounded-xl border border-gray-200 p-8 text-center text-sm text-gray-400">{text}</div>;
+  return <div className={`${cardCls} p-10 text-center text-[14px] text-gray-500`}>{text}</div>;
 }
 
 export function Tile({ label, value, sub }) {
   return (
-    <div className="bg-white rounded-xl border border-gray-200 p-4">
-      <div className="text-xs text-gray-500">{label}</div>
-      <div className="text-xl font-semibold text-gray-900 mt-1">{value}</div>
-      {sub && <div className="text-xs text-gray-400 mt-0.5">{sub}</div>}
+    <div className={`${cardCls} px-4 py-3`}>
+      <div className="text-[12px] font-medium text-gray-500">{label}</div>
+      <div className="text-[22px] font-semibold tracking-tight tabular-nums text-gray-900 mt-0.5">{value}</div>
+      {sub && <div className="text-[12px] text-gray-500 mt-0.5">{sub}</div>}
     </div>
   );
 }
