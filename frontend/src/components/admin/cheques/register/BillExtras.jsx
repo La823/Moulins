@@ -16,8 +16,17 @@ import { ago, inr, today } from "@/lib/format";
 export const DN_REASONS = ["Rate difference", "Expiry / breakage return", "Short supply", "Scheme / discount", "Damaged goods"];
 
 // what of a bill's app debit notes is still to come off a cheque
+// (a bill worked out from Marg already has them taken off its remaining: 0)
 export const notesLeft = (b) =>
-  (b.debit_notes || []).filter((n) => n.status === "open").reduce((t, n) => t + Math.max(0, n.amount - n.used), 0);
+  b.marg_based ? 0 : (b.debit_notes || []).filter((n) => n.status === "open").reduce((t, n) => t + Math.max(0, n.amount - n.used), 0);
+
+// where a bill stands: from Marg when it was worked out from Marg (part paid
+// when Marg's balance leaves only some of it), else from our cheques
+export function billState(b, billPayState) {
+  const s = billPayState(b.payments, b.remaining);
+  if (b.marg_based && s === "unpaid" && b.owed < b.total - 0.5) return "part";
+  return s;
+}
 
 // ---- remarks ------------------------------------------------------------------
 
@@ -125,7 +134,7 @@ export function DebitNoteForm({ bill, bills, partyCode, say, onDone }) {
   const target = bill || (bills || []).find((x) => x.invoice_key === against) || null;
   const amt = parseFloat(amount) || 0;
   const left = target ? Math.max(0, target.remaining) : 0;
-  const chequeNow = target ? Math.max(0, left - notesLeft(target)) : 0;
+  const chequeNow = target ? Math.max(0, left - notesLeft(target)) : 0; // (Marg-based: remaining is already net)
   const why = reason === "Other" ? other.trim() : reason;
 
   const save = async () => {

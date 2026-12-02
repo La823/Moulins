@@ -180,6 +180,7 @@ type NoteResult struct {
 }
 
 func CreateDebitNote(ctx context.Context, db *pgxpool.Pool, in NoteInput, actor *uuid.UUID) (NoteResult, error) {
+	defer ForgetOwe() // what is owed may have changed
 	var res NoteResult
 	in.Amount = round2(in.Amount)
 	tx, err := db.Begin(ctx)
@@ -289,6 +290,7 @@ func GetAppNote(ctx context.Context, db *pgxpool.Pool, id int64) (AppNote, error
 // queue goes back on; a cheque already printed can't be changed, so a note on
 // one can't be cancelled (cancel or edit the cheque first).
 func CancelDebitNote(ctx context.Context, db *pgxpool.Pool, id int64, actor *uuid.UUID) error {
+	defer ForgetOwe() // what is owed may have changed
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -355,6 +357,7 @@ func CancelDebitNote(ctx context.Context, db *pgxpool.Pool, id int64, actor *uui
 // margKey (same supplier). Its cheque links move to Marg's note, and it
 // leaves the view: from now on Marg's note is the one that counts.
 func LinkDebitNote(ctx context.Context, db *pgxpool.Pool, id int64, margKey string) error {
+	defer ForgetOwe() // what is owed may have changed
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -466,7 +469,7 @@ func GetSupplierPanel(ctx context.Context, db *pgxpool.Pool, key string) (Suppli
 			COALESCE((SELECT json_agg(json_build_object('id', sp.id, 'method', sp.method, 'cheque_no', sp.cheque_no, 'bank', sp.bank,
 				'date', to_char(sp.payment_date, 'YYYY-MM-DD'), 'status', sp.status, 'amount', ABS(a.amount)) ORDER BY sp.id)
 				FROM supplier_payment_invoices a JOIN supplier_payments sp ON sp.id = a.payment_id
-				WHERE a.invoice_key = i.invoice_key AND sp.status <> 'cancelled'), '[]'::json),
+				WHERE a.invoice_key = i.invoice_key AND sp.status <> 'cancelled' AND sp.source <> 'import'), '[]'::json),
 			(SELECT n.id FROM app_debit_notes n WHERE n.marg_invoice_key = i.invoice_key AND n.status = 'in_marg' LIMIT 1)
 		FROM v_purchase_invoices i `+invSupplierSQL+`
 		WHERE `+billKeySQL+` = $1 AND i.source <> 'app'
@@ -550,6 +553,25 @@ func GetSupplierPanel(ctx context.Context, db *pgxpool.Pool, key string) (Suppli
 		if n.Status == "open" && n.Amount-n.Used > 0.5 {
 			p.NotesOpen += n.Amount - n.Used
 		}
+	}
+	// Marg has the supplier's balance: what is left on each bill comes from it
+	// (as in the To pay list), and debit notes are already in it
+	mo, err := GetMargOwe(ctx, db, key)
+	if err != nil {
+		return p, err
+	}
+	if mo.Known(key) {
+		s := mo.Suppliers[key]
+		p.ToPay, p.Overdue, p.NotesOpen = 0, 0, s.Notes
+		for i := range p.Bills {
+			v := &p.Bills[i].Invoice
+			mo.applyOwe(v)
+			p.ToPay += v.Remaining
+			if v.DueOn != nil && *v.DueOn < today && v.Remaining > 0.5 {
+				p.Overdue += v.Remaining
+			}
+		}
+		p.ToPay, p.Overdue = round2(p.ToPay+s.OlderOwed), round2(p.Overdue+s.OlderOwed)
 	}
 	return p, nil
 }

@@ -7,6 +7,7 @@ package cheques
 
 import (
 	"context"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -20,7 +21,7 @@ type DueBucket struct {
 }
 
 type Summary struct {
-	Balance    float64   `json:"balance"`   // unpaid bills less unused debit notes
+	Balance    float64   `json:"balance"`   // to pay: Marg's balances less what Marg doesn't have yet
 	Suppliers  int       `json:"suppliers"` // with something unpaid
 	Overdue    DueBucket `json:"overdue"`
 	Due7       DueBucket `json:"due_7"`  // due today to 6 days on
@@ -31,40 +32,100 @@ type Summary struct {
 	HandedOver int       `json:"handed_over"` // handed over, not cleared
 }
 
-// GetSummary counts bills from `from` (all of them with older), as To pay does.
+// GetSummary: what is owed by Marg (GetMargOwe — every supplier Marg has a
+// balance for) and when it falls due (each bill's date + credit days; what
+// is owed from before the bills we have counts as overdue), the print queue,
+// post-dated cheques. from/older are kept for the old callers: Marg's
+// balance doesn't depend on them.
 func GetSummary(ctx context.Context, db *pgxpool.Pool, from string, older bool) (Summary, error) {
 	var s Summary
-	err := db.QueryRow(ctx, `
-		WITH open AS (
-			SELECT i.kind, COALESCE(m.id::text, i.party_code) AS supplier,
-				GREATEST(ABS(i.total) - `+usedSQL+`, 0) AS left_amt,
-				CASE WHEN i.kind = 'invoice' THEN i.bill_date + `+creditDaysSQL+` END AS due_on
-			FROM v_purchase_invoices i `+invSupplierSQL+`
-			WHERE ($2 OR i.bill_date >= $1::date)),
-		o AS (SELECT * FROM open WHERE left_amt > 0.5),
-		t AS (SELECT (NOW() AT TIME ZONE 'Asia/Kolkata')::date AS d)
-		SELECT
-			COALESCE(SUM(CASE WHEN o.kind = 'invoice' THEN o.left_amt ELSE -o.left_amt END), 0)::float8,
-			COUNT(DISTINCT o.supplier) FILTER (WHERE o.kind = 'invoice'),
-			COALESCE(SUM(o.left_amt) FILTER (WHERE o.due_on < t.d), 0)::float8,
-			COUNT(*) FILTER (WHERE o.due_on < t.d),
-			COUNT(DISTINCT o.supplier) FILTER (WHERE o.due_on < t.d),
-			COALESCE(SUM(o.left_amt) FILTER (WHERE o.due_on >= t.d AND o.due_on < t.d + 7), 0)::float8,
-			COUNT(*) FILTER (WHERE o.due_on >= t.d AND o.due_on < t.d + 7),
-			COUNT(DISTINCT o.supplier) FILTER (WHERE o.due_on >= t.d AND o.due_on < t.d + 7),
-			COALESCE(SUM(o.left_amt) FILTER (WHERE o.due_on >= t.d AND o.due_on < t.d + 30), 0)::float8,
-			COUNT(*) FILTER (WHERE o.due_on >= t.d AND o.due_on < t.d + 30),
-			COUNT(DISTINCT o.supplier) FILTER (WHERE o.due_on >= t.d AND o.due_on < t.d + 30),
-			(SELECT COUNT(*) FROM supplier_payments WHERE status = 'queued'),
+	mo, err := AllOwe(ctx, db)
+	if err != nil {
+		return s, err
+	}
+	keys := []string{}
+	for k, b := range mo.Bills {
+		if b.ToPay > 0.5 {
+			keys = append(keys, k)
+		}
+	}
+	due := map[string]string{}
+	sup := map[string]string{}
+	rows, err := db.Query(ctx, `
+		SELECT invoice_key, k, to_char(d + COALESCE(cd, (SELECT NULLIF(value, '')::int FROM supplier_payment_settings WHERE key = '`+DefaultCreditDaysKey+`'), 60), 'YYYY-MM-DD')
+		FROM (
+			SELECT 'ede:' || b.voucher::text AS invoice_key, COALESCE('m:' || x.manufacturer_id::text, 'p:' || b.party_code) AS k, b.bill_date AS d, m.credit_days AS cd
+			FROM marg_ede_bills b LEFT JOIN manufacturer_marg_parties x ON x.party_code = b.party_code LEFT JOIN manufacturers m ON m.id = x.manufacturer_id
+			WHERE 'ede:' || b.voucher::text = ANY($1)
+			UNION ALL
+			SELECT 'daybook:' || v.id::text, COALESCE('m:' || x.manufacturer_id::text, 'p:' || v.party_code), COALESCE(v.ref_date, v.voucher_date), m.credit_days
+			FROM marg_daybook_vouchers v LEFT JOIN manufacturer_marg_parties x ON x.party_code = v.party_code LEFT JOIN manufacturers m ON m.id = x.manufacturer_id
+			WHERE 'daybook:' || v.id::text = ANY($1)) y`, keys)
+	if err != nil {
+		return s, err
+	}
+	for rows.Next() {
+		var inv, k, d string
+		if err := rows.Scan(&inv, &k, &d); err != nil {
+			rows.Close()
+			return s, err
+		}
+		due[inv], sup[inv] = d, k
+	}
+	rows.Close()
+	today := todayIST()
+	in := func(days int) string {
+		t, _ := time.Parse("2006-01-02", today)
+		return t.AddDate(0, 0, days).Format("2006-01-02")
+	}
+	d7, d30 := in(7), in(30)
+	owing := map[string]bool{}
+	sets := map[*DueBucket]map[string]bool{&s.Overdue: {}, &s.Due7: {}, &s.Due30: {}}
+	add := func(b *DueBucket, amt float64, k string) {
+		b.Amount += amt
+		b.Bills++
+		sets[b][k] = true
+	}
+	for k, b := range mo.Bills {
+		if b.ToPay <= 0.5 {
+			continue
+		}
+		key, d := sup[k], due[k]
+		owing[key] = true
+		switch {
+		case d < today:
+			add(&s.Overdue, b.ToPay, key)
+		default:
+			if d < d7 {
+				add(&s.Due7, b.ToPay, key)
+			}
+			if d < d30 {
+				add(&s.Due30, b.ToPay, key)
+			}
+		}
+	}
+	for k, x := range mo.Suppliers {
+		if !mo.Known(k) {
+			continue
+		}
+		s.Balance += x.ToPay
+		if x.OlderOwed > 0.5 {
+			owing[k] = true
+			s.Overdue.Amount += x.OlderOwed
+			sets[&s.Overdue][k] = true
+		}
+	}
+	s.Suppliers = len(owing)
+	for b, set := range sets {
+		b.Suppliers = len(set)
+		b.Amount = round2(b.Amount)
+	}
+	s.Balance = round2(s.Balance)
+	err = db.QueryRow(ctx, `
+		SELECT (SELECT COUNT(*) FROM supplier_payments WHERE status = 'queued'),
 			(SELECT COALESCE(SUM(amount), 0)::float8 FROM supplier_payments WHERE status = 'queued'),
 			(SELECT COUNT(*) FROM supplier_payments p WHERE `+postDatedSQL+`),
-			(SELECT COUNT(*) FROM supplier_payments WHERE status = 'handed_over')
-		FROM t LEFT JOIN o ON TRUE
-		GROUP BY t.d`, from, older).Scan(
-		&s.Balance, &s.Suppliers,
-		&s.Overdue.Amount, &s.Overdue.Bills, &s.Overdue.Suppliers,
-		&s.Due7.Amount, &s.Due7.Bills, &s.Due7.Suppliers,
-		&s.Due30.Amount, &s.Due30.Bills, &s.Due30.Suppliers,
-		&s.QueueCount, &s.QueueTotal, &s.PostDated, &s.HandedOver)
+			(SELECT COUNT(*) FROM supplier_payments WHERE status = 'handed_over' AND source <> 'import')`).
+		Scan(&s.QueueCount, &s.QueueTotal, &s.PostDated, &s.HandedOver)
 	return s, err
 }

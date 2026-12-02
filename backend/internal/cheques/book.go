@@ -1,8 +1,10 @@
 package cheques
 
-// The cheque book: every cheque of a bank in number order, so a number never
-// written down shows up as a gap to fill in — a cheque to a supplier, another
-// payment, or a cancelled (spoiled) leaf.
+// The cheque book: every cheque of a bank in number order — Marg's payments
+// (its ledger is the record) plus the cheques made in this app that Marg
+// doesn't show yet — so a number not used shows up as a gap to fill in: a
+// cheque to a supplier, another payment, or a cancelled (spoiled) leaf.
+// Marg's ledger covers this financial year.
 
 import (
 	"context"
@@ -16,8 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// BookCheque is one recorded cheque: the numbers it stands for (an entry
-// like "1599-1600" or "1806, 1807, 1808" covers several leaves).
+// BookCheque is one cheque: a payment in Marg's ledger (Source "marg",
+// Status "in_marg", ID < 0) or one made in this app Marg doesn't show yet,
+// with the numbers it stands for ("1599-1600" covers two leaves).
 type BookCheque struct {
 	ID         int64      `json:"id"`
 	ChequeNo   string     `json:"cheque_no"`
@@ -30,7 +33,8 @@ type BookCheque struct {
 	Bills      int        `json:"bills"` // purchase bills it pays
 	Supplier   *uuid.UUID `json:"manufacturer_id"`
 	CreatedAt  string     `json:"created_at"`
-	Duplicated bool       `json:"duplicated"` // another live cheque of this bank has a number it has
+	Duplicated bool       `json:"duplicated"`          // another live cheque of this bank has a number it has
+	Narration  string     `json:"narration,omitempty"` // Marg's entry
 }
 
 // BankCount is a bank's cheques, for the bank switch.
@@ -76,58 +80,167 @@ func chequeNumbers(s string) []int64 {
 
 func ChequeBook(ctx context.Context, db *pgxpool.Pool, bank string) (Book, error) {
 	b := Book{Banks: []BankCount{}, Cheques: []BookCheque{}, Unnumbered: []BookCheque{}}
+
+	// Marg's bank accounts, by our bank names (Marg's "ICICI BANK" is ICICI
+	// BANK; its "HDFC BANK LTD." accounts are HDFC)
+	bankOf := map[string]string{}
 	rows, err := db.Query(ctx, `
-		SELECT COALESCE(NULLIF(btrim(bank), ''), '(no bank)'), COUNT(*) FROM supplier_payments
-		WHERE method = 'cheque' GROUP BY 1 ORDER BY 2 DESC`)
+		SELECT DISTINCT l.code1, COALESCE(g.name, l.code1) FROM marg_ede_account_lines l
+		LEFT JOIN marg_ede_ledger g ON g.party_code = l.code1
+		WHERE l.book = 'P' AND l.amount > 0`)
 	if err != nil {
 		return b, err
 	}
 	for rows.Next() {
-		var c BankCount
-		if err := rows.Scan(&c.Bank, &c.Count); err != nil {
+		var code, name string
+		if err := rows.Scan(&code, &name); err != nil {
 			rows.Close()
 			return b, err
 		}
-		b.Banks = append(b.Banks, c)
+		u := strings.ToUpper(name)
+		switch {
+		case strings.Contains(u, "ICICI"):
+			bankOf[code] = "ICICI BANK"
+		case strings.Contains(u, "HDFC"):
+			bankOf[code] = "HDFC"
+		case strings.Contains(u, "INDIAN"):
+			bankOf[code] = "Indian Bank"
+		case strings.Contains(u, "BANK"):
+			bankOf[code] = strings.TrimSpace(name)
+		}
 	}
 	rows.Close()
-	if bank == "" && len(b.Banks) > 0 {
-		bank = b.Banks[0].Bank
-	}
 
+	// every payment in Marg's ledger, from a bank account
+	type mrow struct {
+		c    BookCheque
+		bank string
+	}
+	var margRows []mrow
+	counts := map[string]int{}
 	rows, err = db.Query(ctx, `
-		SELECT p.id, COALESCE(p.cheque_no, ''), to_char(p.payment_date, 'YYYY-MM-DD'), p.payee, p.amount::float8, p.status, p.source,
-		       COALESCE(nb.n, 0)::int, p.manufacturer_id, to_char(p.created_at, 'YYYY-MM-DD')
-		FROM supplier_payments p
-		LEFT JOIN (SELECT payment_id, COUNT(*) AS n FROM supplier_payment_invoices WHERE amount > 0 GROUP BY 1) nb ON nb.payment_id = p.id
-		WHERE p.method = 'cheque' AND COALESCE(NULLIF(btrim(p.bank), ''), '(no bank)') = $1`, bank)
+		SELECT l.id, l.code1, to_char(l.line_date, 'YYYY-MM-DD'), l.amount::float8, COALESCE(l.remark, ''),
+			COALESCE(m.name, trim(COALESCE(NULLIF(g.short_name, ''), g.name)), l.code), x.manufacturer_id
+		FROM marg_ede_account_lines l
+		LEFT JOIN manufacturer_marg_parties x ON x.party_code = l.code
+		LEFT JOIN manufacturers m ON m.id = x.manufacturer_id
+		LEFT JOIN marg_ede_ledger g ON g.party_code = l.code
+		WHERE l.book = 'P' AND l.amount > 0
+		ORDER BY l.line_date, l.id`)
 	if err != nil {
 		return b, err
 	}
-	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var code, date, remark, payee string
+		var amt float64
+		var mfr *uuid.UUID
+		if err := rows.Scan(&id, &code, &date, &amt, &remark, &payee, &mfr); err != nil {
+			rows.Close()
+			return b, err
+		}
+		bk, ok := bankOf[code]
+		if !ok {
+			continue // cash and the like
+		}
+		c := BookCheque{ID: -id, Date: &date, Payee: payee, Amount: amt, Status: "in_marg", Source: "marg", Narration: strings.Join(strings.Fields(remark), " "), Supplier: mfr}
+		if m := margChequeNoRe.FindStringSubmatch(remark); m != nil {
+			c.ChequeNo = m[1]
+			c.Numbers = chequeNumbers(m[1])
+		}
+		counts[bk]++
+		margRows = append(margRows, mrow{c, bk})
+	}
+	rows.Close()
+
+	// cheques made in this app (not the Excel import's — Marg has those)
+	type arow struct {
+		c    BookCheque
+		bank string
+	}
+	var appRows []arow
+	rows, err = db.Query(ctx, `
+		SELECT p.id, COALESCE(NULLIF(btrim(p.bank), ''), '(no bank)'), COALESCE(p.cheque_no, ''), to_char(p.payment_date, 'YYYY-MM-DD'), p.payee,
+			p.amount::float8, p.status, p.source, COALESCE(nb.n, 0)::int, p.manufacturer_id, to_char(p.created_at, 'YYYY-MM-DD')
+		FROM supplier_payments p
+		LEFT JOIN (SELECT payment_id, COUNT(*) AS n FROM supplier_payment_invoices WHERE amount > 0 GROUP BY 1) nb ON nb.payment_id = p.id
+		WHERE p.method = 'cheque' AND p.source <> 'import'`)
+	if err != nil {
+		return b, err
+	}
 	for rows.Next() {
 		var c BookCheque
-		if err := rows.Scan(&c.ID, &c.ChequeNo, &c.Date, &c.Payee, &c.Amount, &c.Status, &c.Source, &c.Bills, &c.Supplier, &c.CreatedAt); err != nil {
+		var bk string
+		if err := rows.Scan(&c.ID, &bk, &c.ChequeNo, &c.Date, &c.Payee, &c.Amount, &c.Status, &c.Source, &c.Bills, &c.Supplier, &c.CreatedAt); err != nil {
+			rows.Close()
 			return b, err
 		}
 		c.Numbers = chequeNumbers(c.ChequeNo)
-		if len(c.Numbers) == 0 {
-			b.Unnumbered = append(b.Unnumbered, c)
+		appRows = append(appRows, arow{c, bk})
+	}
+	rows.Close()
+	// an app cheque Marg already shows (same bank and number) is listed once, as Marg's
+	inMarg := map[string]bool{}
+	for _, r := range margRows {
+		for _, n := range r.c.Numbers {
+			inMarg[r.bank+"|"+strconv.FormatInt(n, 10)] = true
+		}
+	}
+	for _, r := range appRows {
+		dup := len(r.c.Numbers) > 0
+		for _, n := range r.c.Numbers {
+			if !inMarg[r.bank+"|"+strconv.FormatInt(n, 10)] {
+				dup = false
+			}
+		}
+		if !dup {
+			counts[r.bank]++
+		}
+	}
+
+	for k, n := range counts {
+		b.Banks = append(b.Banks, BankCount{Bank: k, Count: n})
+	}
+	sort.Slice(b.Banks, func(i, j int) bool { return b.Banks[i].Count > b.Banks[j].Count })
+	if bank == "" && len(b.Banks) > 0 {
+		bank = b.Banks[0].Bank
+	}
+	for _, r := range margRows {
+		if r.bank != bank {
 			continue
 		}
-		b.Cheques = append(b.Cheques, c)
+		if len(r.c.Numbers) == 0 {
+			b.Unnumbered = append(b.Unnumbered, r.c)
+		} else {
+			b.Cheques = append(b.Cheques, r.c)
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return b, err
+	for _, r := range appRows {
+		if r.bank != bank {
+			continue
+		}
+		dup := len(r.c.Numbers) > 0
+		for _, n := range r.c.Numbers {
+			if !inMarg[r.bank+"|"+strconv.FormatInt(n, 10)] {
+				dup = false
+			}
+		}
+		if dup {
+			continue
+		}
+		if len(r.c.Numbers) == 0 {
+			b.Unnumbered = append(b.Unnumbered, r.c)
+		} else {
+			b.Cheques = append(b.Cheques, r.c)
+		}
 	}
 	sort.SliceStable(b.Cheques, func(i, j int) bool {
 		if b.Cheques[i].Numbers[0] != b.Cheques[j].Numbers[0] {
 			return b.Cheques[i].Numbers[0] < b.Cheques[j].Numbers[0]
 		}
-		return b.Cheques[i].ID < b.Cheques[j].ID
+		return *b.Cheques[i].Date < *b.Cheques[j].Date
 	})
-	// a number two live cheques share (a spoiled leaf recorded as cancelled
-	// alongside the real cheque is fine)
+	// a number on two live entries
 	seen := map[int64]int{}
 	for _, c := range b.Cheques {
 		if c.Status == "cancelled" {
@@ -153,6 +266,7 @@ func ChequeBook(ctx context.Context, db *pgxpool.Pool, bank string) (Book, error
 // AddCancelledLeaf records a leaf that was spoiled, torn or voided, so the
 // book has no gap there: a cancelled cheque of ₹0 with the reason as its remark.
 func AddCancelledLeaf(ctx context.Context, db *pgxpool.Pool, bank, no, date, reason string, actor *uuid.UUID) (int64, error) {
+	defer ForgetOwe() // what is owed may have changed
 	bank, no = strings.TrimSpace(bank), strings.TrimSpace(no)
 	if bank == "" || no == "" {
 		return 0, errors.New("bank and cheque number are needed")

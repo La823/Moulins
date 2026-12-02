@@ -1,6 +1,8 @@
 "use client";
 
-// Cheque book: one bank's cheques in number order, every leaf from the first
+// Cheque book: one bank's cheques in number order — Marg's payments (its
+// ledger is the record; this financial year) plus the cheques made in this
+// app that Marg doesn't show yet — every leaf from the first
 // to the last of a run, so a number never written down shows as a gap. A gap
 // is filled from here: a cheque to a supplier or another payment (the payment
 // form, with the bank and number filled in), or a cancelled / spoiled leaf.
@@ -144,7 +146,8 @@ export default function BookTab({ say, refresh, onOpen, onRecord }) {
                   ) : (
                     <Fragment key={r.n}>
                       {r.cheques.map((c, i) => (
-                        <tr key={c.id} onClick={() => onOpen(c.id)} className={`cursor-pointer hover:bg-gray-50 ${c.duplicated && c.status !== "cancelled" ? "bg-red-50/40" : ""}`}>
+                        <tr key={c.id} onClick={() => c.id > 0 && onOpen(c.id)} title={c.narration || undefined}
+                          className={`${c.id > 0 ? "cursor-pointer" : ""} hover:bg-gray-50 ${c.duplicated && c.status !== "cancelled" ? "bg-red-50/40" : ""}`}>
                           <td className="px-4 py-2.5 tabular-nums font-medium text-gray-900 whitespace-nowrap">
                             {i === 0 ? r.n : ""}
                             {c.numbers.length > 1 && i === 0 && <span className="ml-1.5 text-[11px] font-normal text-gray-500" title="One entry for several leaves">({c.cheque_no})</span>}
@@ -154,9 +157,16 @@ export default function BookTab({ say, refresh, onOpen, onRecord }) {
                           <td className="px-4 py-2.5 text-[14px]">
                             <span className={c.status === "cancelled" ? "text-gray-500" : "text-gray-900"}>{c.payee || "—"}</span>
                             {c.bills > 0 && <span className="ml-2 text-[12px] text-gray-500">{c.bills} bill{c.bills === 1 ? "" : "s"}</span>}
+                            {c.narration && <div className="text-[12px] text-gray-500 truncate max-w-md">{c.narration}</div>}
                           </td>
                           <td className="px-4 py-2.5 text-right">{c.amount > 0 ? <Money v={c.amount} className="text-gray-900" /> : <span className="text-gray-400">—</span>}</td>
-                          <td className="px-4 py-2.5"><StatusBadge s={c.status} size="sm" /></td>
+                          <td className="px-4 py-2.5">
+                            {c.status === "in_marg" ? (
+                              <span className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 text-[12px] font-medium">In Marg</span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5"><StatusBadge s={c.status} size="sm" /><span className="text-[11px] text-amber-700">not in Marg yet</span></span>
+                            )}
+                          </td>
                         </tr>
                       ))}
                     </Fragment>
@@ -172,7 +182,7 @@ export default function BookTab({ say, refresh, onOpen, onRecord }) {
           <summary className="text-[13px] font-medium text-gray-600 cursor-pointer">{data.unnumbered.length} cheque{data.unnumbered.length === 1 ? "" : "s"} of this bank with no number on record</summary>
           <div className="mt-2 divide-y divide-gray-100">
             {data.unnumbered.map((c) => (
-              <button key={c.id} type="button" onClick={() => onOpen(c.id)} className="w-full flex items-center justify-between gap-3 py-2 text-left text-[13px] hover:bg-gray-50">
+              <button key={c.id} type="button" onClick={() => c.id > 0 && onOpen(c.id)} title={c.narration || undefined} className="w-full flex items-center justify-between gap-3 py-2 text-left text-[13px] hover:bg-gray-50">
                 <span><span className="text-gray-500">“{c.cheque_no || "blank"}”</span> · {c.payee} · {c.date ? fmtDate(c.date) : "no date"}</span>
                 <Money v={c.amount} />
               </button>

@@ -85,6 +85,7 @@ type PrintedCheque struct {
 // printed on, and marks it made, in one transaction. It returns the ids it
 // marked; one no longer queued is left alone (and not returned).
 func MarkPrinted(ctx context.Context, db *pgxpool.Pool, bank string, profileID *int64, items []PrintedCheque, actor *uuid.UUID) ([]int64, error) {
+	defer ForgetOwe() // what is owed may have changed
 	ids, nos := make([]int64, len(items)), make([]string, len(items))
 	for i, it := range items {
 		ids[i], nos[i] = it.ID, strings.TrimSpace(it.ChequeNo)
@@ -134,6 +135,7 @@ func MarkPrinted(ctx context.Context, db *pgxpool.Pool, bank string, profileID *
 // before cheques were numbered as they are queued) the next numbers from
 // the cheque book counter, in print order.
 func NumberQueue(ctx context.Context, db *pgxpool.Pool, actor *uuid.UUID) ([]PrintedCheque, error) {
+	defer ForgetOwe() // what is owed may have changed
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return nil, err
@@ -190,6 +192,7 @@ func ReorderQueue(ctx context.Context, db *pgxpool.Pool, ids []int64) error {
 // RemoveFromQueue deletes a queued cheque (it was never printed), freeing
 // the invoices it would have paid.
 func RemoveFromQueue(ctx context.Context, db *pgxpool.Pool, id int64) error {
+	defer ForgetOwe() // what is owed may have changed
 	tag, err := db.Exec(ctx, `DELETE FROM supplier_payments WHERE id = $1 AND status = 'queued'`, id)
 	if err != nil {
 		return err

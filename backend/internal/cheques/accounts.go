@@ -525,16 +525,17 @@ type BillPaymentRef struct {
 // AccountPayment is one of our payments to the supplier, and what Marg's
 // ledger shows for it.
 type AccountPayment struct {
-	ID          int64    `json:"id"`
-	Method      string   `json:"method"`
-	ChequeNo    *string  `json:"cheque_no"`
-	Bank        *string  `json:"bank"`
-	PaymentDate *string  `json:"payment_date"`
-	Amount      float64  `json:"amount"`
-	Status      string   `json:"status"`
-	Match       string   `json:"match"` // matched | amount_differs | not_in_marg | after_upload | no_number
-	MargAmount  *float64 `json:"marg_amount,omitempty"`
-	MargDate    *string  `json:"marg_date,omitempty"`
+	ID           int64    `json:"id"`
+	Method       string   `json:"method"`
+	ChequeNo     *string  `json:"cheque_no"`
+	Bank         *string  `json:"bank"`
+	PaymentDate  *string  `json:"payment_date"`
+	Amount       float64  `json:"amount"`
+	Status       string   `json:"status"`
+	Match        string   `json:"match"` // matched | amount_differs | number_differs | not_in_marg | after_upload | no_number
+	MargAmount   *float64 `json:"marg_amount,omitempty"`
+	MargDate     *string  `json:"marg_date,omitempty"`
+	MargChequeNo *string  `json:"marg_cheque_no,omitempty"` // Marg's number for it (number_differs)
 }
 
 // MargPayment is a payment to the supplier in Marg's ledger that no register
@@ -697,6 +698,7 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 				SELECT p.id, p.method, p.cheque_no, p.bank, to_char(p.payment_date, 'YYYY-MM-DD'), p.amount::float8, p.status
 				FROM supplier_payments p
 				WHERE `+payKeySQL+` = $1 AND p.status NOT IN ('cancelled', 'queued') AND p.payment_date BETWEEN $2::date AND $3::date
+				  AND p.source <> 'import' -- the Excel import's cheques: Marg has those payments already
 				ORDER BY p.payment_date DESC, p.id DESC`, key, from, to)
 			if err != nil {
 				return err
@@ -716,32 +718,57 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 		return nil, err
 	}
 
-	// each of our payments matched to Marg's line: by cheque number, else (a
-	// transfer, or a cheque with no number) by amount within a week
-	near := func(a, b string) bool {
+	// each of our payments matched to Marg's line: first by cheque number (all
+	// of them, so a number match is never taken by a guess); then a transfer
+	// or a cheque with no number by amount within a week; then — the number
+	// typed differently on one side (19 Sep 2026: our HDFC 138 is Marg's 139) —
+	// the same amount within 3 days, marked number_differs
+	near := func(a, b string, days int) bool {
 		x, e1 := time.Parse("2006-01-02", a)
 		y, e2 := time.Parse("2006-01-02", b)
-		return e1 == nil && e2 == nil && x.Sub(y).Abs() <= 7*24*time.Hour
+		return e1 == nil && e2 == nil && x.Sub(y).Abs() <= time.Duration(days)*24*time.Hour
 	}
+	hits := make([]*margLine, len(d.PaymentsList))
+	differs := make([]bool, len(d.PaymentsList))
+	sameNo := func(p *AccountPayment, ml *margLine) bool {
+		return p.ChequeNo != nil && ml.ChequeNo != nil && normNo(*p.ChequeNo) != "" && normNo(*ml.ChequeNo) == normNo(*p.ChequeNo)
+	}
+	// pass runs one rule over the payments still unmatched
+	pass := func(rule func(p *AccountPayment, ml *margLine) bool, differ bool) {
+		for i := range d.PaymentsList {
+			p := &d.PaymentsList[i]
+			if hits[i] != nil {
+				continue
+			}
+			for _, ml := range marg {
+				if !ml.used && rule(p, ml) {
+					ml.used, hits[i], differs[i] = true, ml, differ
+					break
+				}
+			}
+		}
+	}
+	// 1. the same number and amount
+	pass(func(p *AccountPayment, ml *margLine) bool { return sameNo(p, ml) && absf(ml.Amount-p.Amount) < 1 }, false)
+	// 2. no number on one side: the amount within a week
+	pass(func(p *AccountPayment, ml *margLine) bool {
+		return (ml.ChequeNo == nil || p.ChequeNo == nil) && p.PaymentDate != nil && absf(ml.Amount-p.Amount) < 1 && near(ml.Date, *p.PaymentDate, 7)
+	}, false)
+	// 3. the same amount within 3 days, a different number
+	pass(func(p *AccountPayment, ml *margLine) bool {
+		return p.PaymentDate != nil && absf(ml.Amount-p.Amount) < 1 && near(ml.Date, *p.PaymentDate, 3)
+	}, true)
+	// 3b. the same amount on our date with its day and month swapped (the
+	// Excel import's mistake) — exactly that, nothing wider
+	pass(func(p *AccountPayment, ml *margLine) bool {
+		sw := swappedDate(p.PaymentDate)
+		return sw != nil && absf(ml.Amount-p.Amount) < 1 && near(ml.Date, *sw, 3)
+	}, true)
+	// 4. the same number, a different amount
+	pass(sameNo, false)
 	for i := range d.PaymentsList {
 		p := &d.PaymentsList[i]
-		var hit *margLine
-		if p.ChequeNo != nil && normNo(*p.ChequeNo) != "" {
-			for _, ml := range marg {
-				if !ml.used && ml.ChequeNo != nil && normNo(*ml.ChequeNo) == normNo(*p.ChequeNo) {
-					hit = ml
-					break
-				}
-			}
-		}
-		if hit == nil && p.PaymentDate != nil {
-			for _, ml := range marg {
-				if !ml.used && (ml.ChequeNo == nil || p.ChequeNo == nil) && absf(ml.Amount-p.Amount) < 1 && near(ml.Date, *p.PaymentDate) {
-					hit = ml
-					break
-				}
-			}
-		}
+		hit := hits[i]
 		if hit == nil {
 			// dated after Marg's ledger reaches: it can't be there yet (by number
 			// it would have matched above — a mistyped date doesn't hide a match)
@@ -752,12 +779,14 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 			}
 			continue
 		}
-		hit.used = true
 		amt, date := hit.Amount, hit.Date
-		p.MargAmount, p.MargDate = &amt, &date
-		if absf(hit.Amount-p.Amount) < 1 {
+		p.MargAmount, p.MargDate, p.MargChequeNo = &amt, &date, hit.ChequeNo
+		switch {
+		case differs[i]:
+			p.Match = "number_differs"
+		case absf(hit.Amount-p.Amount) < 1:
 			p.Match = "matched"
-		} else {
+		default:
 			p.Match = "amount_differs"
 		}
 	}

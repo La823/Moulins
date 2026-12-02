@@ -97,7 +97,7 @@ func GetOwed(ctx context.Context, db *pgxpool.Pool, key string) (*Owed, error) {
 		}
 	}
 	for _, p := range d.PaymentsList {
-		if p.Match == "matched" || p.Match == "amount_differs" {
+		if p.Match == "matched" || p.Match == "amount_differs" || p.Match == "number_differs" {
 			o.PaidN++
 		}
 	}
@@ -107,136 +107,71 @@ func GetOwed(ctx context.Context, db *pgxpool.Pool, key string) (*Owed, error) {
 		o.SumsUp = absf(o.SumDiff) < 1
 	}
 
-	// our cheques Marg doesn't have yet: queued ones, and given ones it hasn't matched
-	pending := map[int64]bool{}
-	for _, p := range d.PaymentsList {
-		why := ""
-		switch p.Match {
-		case "not_in_marg":
-			why = "not_in_marg"
-		case "after_upload":
-			why = "dated_later"
-		}
-		if why == "" {
-			continue
-		}
-		pending[p.ID] = true
-		o.Pending = append(o.Pending, PendingCheque{ID: p.ID, ChequeNo: p.ChequeNo, Bank: p.Bank, Date: p.PaymentDate, Amount: p.Amount, Status: p.Status, Why: why})
-	}
-	rows, err := db.Query(ctx, `
-		SELECT p.id, p.cheque_no, p.bank, to_char(p.payment_date, 'YYYY-MM-DD'), p.amount::float8
-		FROM supplier_payments p WHERE p.status = 'queued' AND `+payKeySQL+` = $1 ORDER BY p.id`, key)
+	// what Marg doesn't have yet and each bill's share: the same calculation
+	// the To pay list uses (GetMargOwe), for this one supplier
+	mo, err := GetMargOwe(ctx, db, key)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var c PendingCheque
-		if err := rows.Scan(&c.ID, &c.ChequeNo, &c.Bank, &c.Date, &c.Amount); err != nil {
-			rows.Close()
+	s := mo.Suppliers[key]
+	if s == nil {
+		s = &SupplierOwe{Key: key}
+	}
+	o.AppNotes, o.OlderOwed = s.Notes, s.OlderOwed
+	if len(s.PendingIDs) > 0 {
+		rows, err := db.Query(ctx, `
+			SELECT p.id, p.cheque_no, p.bank, to_char(p.payment_date, 'YYYY-MM-DD'), p.amount::float8, p.status
+			FROM supplier_payments p WHERE p.id = ANY($1) ORDER BY p.payment_date, p.id`, s.PendingIDs)
+		if err != nil {
 			return nil, err
 		}
-		c.Status, c.Why = "queued", "queued"
-		pending[c.ID] = true
-		o.Pending = append(o.Pending, c)
-	}
-	rows.Close()
-	for _, c := range o.Pending {
-		o.PendingTotal += c.Amount
-	}
-
-	// debit notes made here, not yet taken off a cheque: by bill, and in general
-	notesOn := map[string]float64{}
-	nrows, err := db.Query(ctx, `
-		SELECT n.against_invoice_key, (n.amount - COALESCE((SELECT ABS(SUM(a.amount)) FROM supplier_payment_invoices a
-			JOIN supplier_payments sp ON sp.id = a.payment_id WHERE a.invoice_key = 'app:' || n.id AND sp.status <> 'cancelled'), 0))::float8
-		FROM app_debit_notes n WHERE n.status = 'open' AND n.party_code = ANY($1)`, d.PartyCodes)
-	if err != nil {
-		return nil, err
-	}
-	for nrows.Next() {
-		var against *string
-		var left float64
-		if err := nrows.Scan(&against, &left); err != nil {
-			nrows.Close()
-			return nil, err
+		for rows.Next() {
+			var c PendingCheque
+			if err := rows.Scan(&c.ID, &c.ChequeNo, &c.Bank, &c.Date, &c.Amount, &c.Status); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			switch {
+			case c.Status == "queued":
+				c.Why = "queued"
+			case c.Date != nil && *c.Date > today:
+				c.Why = "dated_later"
+			default:
+				c.Why = "not_in_marg"
+			}
+			o.Pending = append(o.Pending, c)
+			o.PendingTotal += c.Amount
 		}
-		if left <= 0.005 {
-			continue
-		}
-		o.AppNotes += left
-		if against != nil {
-			notesOn[*against] += left
-		}
+		rows.Close()
 	}
-	nrows.Close()
-
-	// what is owed sits on the newest bills: hand Marg's balance out newest first
-	owed := 0.0
-	if o.MargOwed != nil && *o.MargOwed > 0 {
-		owed = *o.MargOwed
-	}
-	sort.SliceStable(bills, func(i, j int) bool {
-		if bills[i].BillDate != bills[j].BillDate {
-			return bills[i].BillDate > bills[j].BillDate
-		}
-		return bills[i].InvoiceKey > bills[j].InvoiceKey
-	})
-	left := owed
+	// the year's bills with something owed, oldest first; owed bills from
+	// before 1 April join "from before 1 April"
+	inYear := map[string]bool{}
 	var open []OwedBill
 	for _, b := range bills {
-		if left <= 0.5 {
+		inYear[b.InvoiceKey] = true
+		bo := mo.Bills[b.InvoiceKey]
+		if bo == nil || bo.Owed <= 0.5 {
 			o.PaidBillsN++
 			continue
 		}
-		share := b.Total
-		if share > left {
-			share = left
-		}
-		left -= share
-		ob := OwedBill{InvoiceKey: b.InvoiceKey, MargNo: b.MargNo, BillDate: b.BillDate, DueOn: b.DueOn, Total: b.Total, Owed: round2(share), Payments: b.Payments}
+		ob := OwedBill{InvoiceKey: b.InvoiceKey, MargNo: b.MargNo, BillDate: b.BillDate, DueOn: b.DueOn, Total: b.Total,
+			Owed: bo.Owed, PendingCheques: bo.PendingCheques, PendingNotes: bo.PendingNotes, ToPay: bo.ToPay, Payments: b.Payments}
 		if b.SupplierBillNo != nil && *b.SupplierBillNo != "" {
 			ob.BillNo = *b.SupplierBillNo
 		} else if b.MargNo != nil {
 			ob.BillNo = *b.MargNo
 		}
-		for _, p := range b.Payments {
-			if pending[p.ID] && p.Status != "cancelled" {
-				ob.PendingCheques += p.Amount
-			}
-		}
-		ob.PendingNotes = notesOn[b.InvoiceKey]
-		ob.ToPay = round2(max0(ob.Owed - ob.PendingCheques - ob.PendingNotes))
 		ob.Due = ob.DueOn == nil || *ob.DueOn <= today
 		open = append(open, ob)
 	}
-	o.OlderOwed = round2(max0(left))
-
-	// cheques and notes Marg doesn't have that aren't on one of these bills
-	// still come off what we owe: take them off the oldest bills first
-	var onBills float64
-	for _, b := range open {
-		onBills += b.PendingCheques + b.PendingNotes
-	}
-	extra := max0(o.PendingTotal + o.AppNotes - onBills)
-	if o.OlderOwed > 0 && extra > 0 { // the oldest first: what is owed from before 1 April
-		take := o.OlderOwed
-		if take > extra {
-			take = extra
+	for k, bo := range mo.Bills {
+		if !inYear[k] {
+			o.OlderOwed += bo.ToPay
 		}
-		o.OlderOwed = round2(o.OlderOwed - take)
-		extra -= take
 	}
-	for i := len(open) - 1; i >= 0 && extra > 0.005; i-- {
-		take := open[i].ToPay
-		if take > extra {
-			take = extra
-		}
-		open[i].ToPay = round2(open[i].ToPay - take)
-		extra -= take
-	}
-	for i, j := 0, len(open)-1; i < j; i, j = i+1, j-1 {
-		open[i], open[j] = open[j], open[i]
-	}
+	o.OlderOwed = round2(o.OlderOwed)
+	sort.SliceStable(open, func(i, j int) bool { return open[i].BillDate < open[j].BillDate })
 	for _, b := range open {
 		o.ToPay += b.ToPay
 		if b.Due {

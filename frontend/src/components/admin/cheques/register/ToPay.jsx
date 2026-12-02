@@ -23,7 +23,7 @@ import {
 } from "@/components/admin/cheques/ui";
 import { addDays, fmtDate, fmtDateLong, inr, today } from "@/lib/chequeFormat";
 import { SumBadge } from "./Accounts";
-import { DebitNoteButton, RemarksButton, notesLeft } from "./BillExtras";
+import { DebitNoteButton, RemarksButton, billState, notesLeft } from "./BillExtras";
 import SupplierPanel from "./SupplierPanel";
 
 export const NO_FILTERS = { supplier: "", from: "", to: "", due: "", min: "", max: "", pay: "", bank: "" };
@@ -128,7 +128,7 @@ function filterBills(list, f, now) {
       if (["7", "15", "30"].includes(f.due) && !(b.due_on >= now && b.due_on < addDays(now, Number(f.due)))) return false;
       if (f.due === "later" && !(b.due_on >= addDays(now, 30))) return false;
     }
-    if (f.pay && billPayState(b.payments, b.remaining) !== f.pay) return false;
+    if (f.pay && billState(b, billPayState) !== f.pay) return false;
     if (f.bank && !b.payments.some((x) => x.bank === f.bank)) return false;
     return true;
   });
@@ -225,7 +225,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
   // how many bills in each payment status, under the other filters
   const payCounts = {};
   for (const b of filterBills(all, { ...f, pay: "" }, now)) {
-    const k = billPayState(b.payments, b.remaining);
+    const k = billState(b, billPayState);
     payCounts[k] = (payCounts[k] || 0) + 1;
   }
   // a status the current list can't hold switches it to All
@@ -249,7 +249,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
       g.n++;
       g.total += b.total;
       g.left += Math.max(0, b.remaining - notesLeft(b));
-      const st = billPayState(b.payments, b.remaining);
+      const st = billState(b, billPayState);
       g.states[st] = (g.states[st] || 0) + 1;
       const sg = (supTotals[billSupplierKey(b)] ||= { n: 0, total: 0, left: 0, states: {}, months: new Set() });
       sg.n++;
@@ -447,9 +447,13 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                 const newGroup = clubbed && !supFirst && (mt || sk !== billSupplierKey(prev));
                 const isFolded = (clubbed && folded[gk]) || !supOpen;
                 const notes = (b.debit_notes || []).filter((n) => n.status !== "cancelled");
-                const dnLeft = notesLeft(b);
-                const chequeAmt = Math.max(0, b.remaining - dnLeft);
-                const covered = open && dnLeft > 0.5 && chequeAmt <= 0.5; // the debit notes take the whole bill
+                // from Marg: remaining is the bill's share of Marg's balance less what
+                // Marg doesn't have yet (debit notes made here, our cheques); else our links
+                const mb = b.marg_based;
+                const dnLeft = mb ? b.pending_notes : notesLeft(b);
+                const chequeAmt = mb ? b.remaining : Math.max(0, b.remaining - dnLeft);
+                const covered = mb ? b.owed > 0.5 && b.remaining <= 0.5 && b.pending_notes > 0.5 : open && dnLeft > 0.5 && chequeAmt <= 0.5;
+                const st = billState(b, billPayState);
                 return (
                   <Fragment key={b.invoice_key}>
                   {mt && (
@@ -483,7 +487,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                     />
                   )}
                   {!isFolded && (
-                  <tr className={covered ? "bg-emerald-50/60" : PAY_STATES[billPayState(b.payments, b.remaining)].row}>
+                  <tr className={covered ? "bg-emerald-50/60" : PAY_STATES[st].row}>
                     <td className="px-4 py-3 whitespace-nowrap text-gray-600 tabular-nums" title={fmtDateLong(b.bill_date)}>{fmtDate(b.bill_date)}</td>
                     <td className={`px-4 py-3 ${clubbed ? "pl-8 text-[13px]" : ""}`}>
                       <button type="button" onClick={() => onSupplier(sk)} title="Open this supplier's details"
@@ -500,13 +504,28 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                       )}
                     </td>
                     <td className="px-4 py-3 text-right">
-                      <Money v={b.total} className={dnLeft > 0.5 && open ? "text-gray-500" : "text-gray-900"} />
-                      {b.used > 0.5 && open && <div className="text-[12px] text-amber-700 tabular-nums">{inr(b.remaining)} left</div>}
-                      {open && dnLeft > 0.5 && (
-                        <div className="mt-1 pt-1 border-t border-dashed border-emerald-300 text-[13px] tabular-nums">
-                          <div className="text-emerald-700 font-medium">− {inr(dnLeft)} <span className="font-normal">debit note</span></div>
-                          <div className="text-gray-900 font-semibold">= {inr(chequeAmt)} <span className="font-normal text-gray-500">cheque</span></div>
-                        </div>
+                      <Money v={b.total} className={(mb ? b.owed < b.total - 0.5 || dnLeft > 0.5 || b.pending_cheques > 0.5 : dnLeft > 0.5 && open) ? "text-gray-500" : "text-gray-900"} />
+                      {mb ? (
+                        <>
+                          {b.owed > 0.5 && b.owed < b.total - 0.5 && <div className="text-[12px] text-amber-700 tabular-nums" title="Marg's balance leaves this much on the bill">{inr(b.owed)} still owed</div>}
+                          {(dnLeft > 0.5 || b.pending_cheques > 0.5) && (
+                            <div className="mt-1 pt-1 border-t border-dashed border-emerald-300 text-[13px] tabular-nums">
+                              {dnLeft > 0.5 && <div className="text-emerald-700 font-medium">− {inr(dnLeft)} <span className="font-normal">debit note</span></div>}
+                              {b.pending_cheques > 0.5 && <div className="text-indigo-700 font-medium" title="Our cheque Marg doesn't show yet">− {inr(b.pending_cheques)} <span className="font-normal">our cheque</span></div>}
+                              <div className="text-gray-900 font-semibold">= {inr(chequeAmt)} <span className="font-normal text-gray-500">to pay</span></div>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {b.used > 0.5 && open && <div className="text-[12px] text-amber-700 tabular-nums">{inr(b.remaining)} left</div>}
+                          {open && dnLeft > 0.5 && (
+                            <div className="mt-1 pt-1 border-t border-dashed border-emerald-300 text-[13px] tabular-nums">
+                              <div className="text-emerald-700 font-medium">− {inr(dnLeft)} <span className="font-normal">debit note</span></div>
+                              <div className="text-gray-900 font-semibold">= {inr(chequeAmt)} <span className="font-normal text-gray-500">cheque</span></div>
+                            </div>
+                          )}
+                        </>
                       )}
                     </td>
                     <td className="px-4 py-3">{open ? <DueText due={b.due_on} now={now} /> : <span className="text-gray-300">—</span>}</td>
@@ -516,7 +535,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                           <FileMinus className="size-3.5" /> Covered by debit note
                         </span>
                       ) : (
-                        <PayStateBadge state={billPayState(b.payments, b.remaining)} />
+                        <PayStateBadge state={st} />
                       )}
                       {notes.map((n) => (
                         <div key={n.id} title={`${n.reason} · by ${n.by || "—"} · ${fmtDate(n.note_date)}${n.used > 0.5 ? " · taken off the cheque" : ""}`}
@@ -548,7 +567,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                             <Btn
                               size="sm" icon={Plus} busy={making === b.invoice_key} disabled={!!making && making !== b.invoice_key}
                               onClick={() => makeCheque(b)}
-                              title={counter?.next_no ? `Make cheque #${counter.next_no}${counter.bank ? ` (${counter.bank})` : ""} for ${inr(Math.max(0, b.remaining - notesLeft(b)))}, dated ${b.due_on && b.due_on > now ? fmtDate(b.due_on) + " (due date)" : "today"}, and queue it for printing` : "Set the next cheque number first"}
+                              title={counter?.next_no ? `Make cheque #${counter.next_no}${counter.bank ? ` (${counter.bank})` : ""} for ${inr(chequeAmt)}, dated ${b.due_on && b.due_on > now ? fmtDate(b.due_on) + " (due date)" : "today"}, and queue it for printing` : "Set the next cheque number first"}
                             >
                               {open ? "Cheque" : "Give it a number"}
                             </Btn>

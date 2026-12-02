@@ -32,6 +32,7 @@ export const CHECKS = {
   contra: { label: "Contra entry", why: "A transfer entry against this account.", tone: "amber" },
   marg_not_ours: { label: "Payment in Marg, not in our cheques", why: "Marg has this cheque number for them, but our cheque register doesn't.", tone: "red" },
   amount_differs: { label: "Same cheque, different amount", why: "Our cheque and Marg's entry have the same number but different amounts.", tone: "red" },
+  number_differs: { label: "Same payment, cheque number differs", why: "Same supplier, same amount, within 3 days — but the cheque number is typed differently in our register and in Marg. Check the cheque book for the right one.", tone: "amber" },
   ours_not_in_marg: { label: "Our cheque, not in Marg", why: "In our register, but Marg has no payment with this number for them yet.", tone: "red" },
   ours_dated_later: { label: "Our cheque dated after today", why: "Post-dated (or a mistyped date): Marg can't have it yet.", tone: "amber" },
 };
@@ -192,7 +193,11 @@ function LedgerChecks({ a }) {
               <div className="min-w-0">
                 <span className={`inline-flex items-center h-5 px-1.5 rounded-full ring-1 ring-inset text-[11px] font-medium ${TONE[C.tone]}`}>{C.label}</span>
                 <span className="ml-2 text-[12px] text-gray-500 tabular-nums">{fmtDate(c.date)}</span>
-                {c.cheque_no && <span className="ml-2 text-[12px] text-gray-700 tabular-nums">#{c.cheque_no}{c.bank ? ` · ${c.bank}` : ""}</span>}
+                {c.kind === "number_differs" ? (
+                  <span className="ml-2 text-[12px] text-gray-700 tabular-nums">ours #{c.cheque_no}{c.bank ? ` (${c.bank})` : ""} · Marg #{c.marg_cheque_no}</span>
+                ) : (
+                  c.cheque_no && <span className="ml-2 text-[12px] text-gray-700 tabular-nums">#{c.cheque_no}{c.bank ? ` · ${c.bank}` : ""}</span>
+                )}
                 {c.text && <div className="text-[12px] text-gray-600 truncate" title={c.text}>{c.text}</div>}
                 <div className="text-[12px] text-gray-500">{C.why}</div>
               </div>

@@ -29,7 +29,9 @@ var (
 	ErrBillPaid     = errors.New("bill already paid")
 	// the bill's debit notes take it to nothing: no cheque to make
 	ErrNotesCoverBill = errors.New("debit notes cover the bill")
-	ErrChequeUsed     = errors.New("cheque number already used")
+	// Marg's balance for the supplier leaves nothing on this bill
+	ErrNothingOwed = errors.New("nothing owed on this bill by Marg")
+	ErrChequeUsed  = errors.New("cheque number already used")
 )
 
 // NextChequeNo is the number after n, keeping its width ("000452" → "000453").
@@ -131,6 +133,40 @@ const maxSkip = 200
 // instead of what our own records leave on it.
 func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, amountOverride float64, actor *uuid.UUID) (BillChequeResult, error) {
 	var res BillChequeResult
+	// no amount given: what Marg says is left to pay on the bill (when Marg
+	// has the supplier's balance)
+	if amountOverride <= 0 {
+		var inv Invoice
+		err := db.QueryRow(ctx, `SELECT i.kind, i.party_code, m.id FROM v_purchase_invoices i `+invSupplierSQL+` WHERE i.invoice_key = $1`, invoiceKey).
+			Scan(&inv.Kind, &inv.PartyCode, &inv.ManufacturerID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return res, ErrUnknownInvoice
+		}
+		if err != nil {
+			return res, err
+		}
+		if k := BillKey(&inv); k != "" {
+			mo, err := GetMargOwe(ctx, db, k)
+			if err != nil {
+				return res, err
+			}
+			if mo.Known(k) {
+				toPay := 0.0
+				if b := mo.Bills[invoiceKey]; b != nil {
+					toPay = b.ToPay
+				}
+				// a bill already on a queued cheque still gets its number below
+				var queued bool
+				_ = db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM supplier_payment_invoices a JOIN supplier_payments p ON p.id = a.payment_id
+					WHERE a.invoice_key = $1 AND p.status = 'queued' AND COALESCE(btrim(p.cheque_no), '') = '')`, invoiceKey).Scan(&queued)
+				if toPay <= 0.5 && !queued {
+					return res, ErrNothingOwed
+				}
+				amountOverride = toPay
+			}
+		}
+	}
+	defer ForgetOwe()
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return res, err

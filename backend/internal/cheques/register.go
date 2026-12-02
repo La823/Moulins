@@ -288,11 +288,11 @@ type PaymentInput struct {
 	ChequeProfileID *int64        `json:"cheque_profile_id"`
 	Source          string        `json:"source"`
 	Remark          string        `json:"remark"`
-	OtherPayee      bool          `json:"other_payee"` // paid to someone who isn't a manufacturer (rent, salary, …)
-	AcPayee         *bool         `json:"ac_payee"`    // nil: true for a new one, unchanged on an edit
-	Memo            *string       `json:"memo"`        // nil: unchanged on an edit; "" clears it
+	OtherPayee      bool          `json:"other_payee"`     // paid to someone who isn't a manufacturer (rent, salary, …)
+	AcPayee         *bool         `json:"ac_payee"`        // nil: true for a new one, unchanged on an edit
+	Memo            *string       `json:"memo"`            // nil: unchanged on an edit; "" clears it
 	MargPartyCode   *string       `json:"marg_party_code"` // a new payment to a Marg party not linked to a manufacturer (from its bill)
-	Invoices        []InvoiceLink `json:"invoices"`    // invoice_key and amount (negative for a note)
+	Invoices        []InvoiceLink `json:"invoices"`        // invoice_key and amount (negative for a note)
 }
 
 func blank(s *string) *string {
@@ -312,6 +312,7 @@ var ErrUnknownInvoice = errors.New("unknown invoice")
 // SavePayment adds a payment (id 0) or updates one, replacing the invoices
 // it pays, in one transaction, and records it in the payment's history.
 func SavePayment(ctx context.Context, db *pgxpool.Pool, id int64, in PaymentInput, actor *uuid.UUID) (int64, error) {
+	defer ForgetOwe() // what is owed may have changed
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return 0, err
@@ -404,6 +405,7 @@ func SavePayment(ctx context.Context, db *pgxpool.Pool, id int64, in PaymentInpu
 // SetStatus moves a payment to a new status and records it, with an
 // optional note.
 func SetStatus(ctx context.Context, db *pgxpool.Pool, id int64, status, note string, actor *uuid.UUID) error {
+	defer ForgetOwe() // what is owed may have changed
 	tag, err := db.Exec(ctx, `
 		WITH u AS (
 			UPDATE supplier_payments SET status = $2, status_changed_at = NOW(), updated_at = NOW()
@@ -455,6 +457,13 @@ type Invoice struct {
 	CreditDays       *int       `json:"credit_days"`    // the manufacturer's, or the default
 	CreditDefault    bool       `json:"credit_default"` // no credit period of its own: the default was used
 	DueOn            *string    `json:"due_on"`
+	// worked out from Marg (MargBased): the bill's share of Marg's balance,
+	// less our cheques Marg doesn't have yet and debit notes made here —
+	// Remaining is then what is left to pay
+	MargBased      bool    `json:"marg_based"`
+	Owed           float64 `json:"owed"`
+	PendingCheques float64 `json:"pending_cheques"`
+	PendingNotes   float64 `json:"pending_notes"`
 }
 
 // DefaultCreditDaysKey is the register setting holding the credit period used
@@ -503,22 +512,49 @@ type SupplierDues struct {
 // Dues lists, per supplier, the invoices not yet fully paid and the debit
 // notes not yet used, dated on or after `from` (all of them with older).
 // Suppliers whose next invoice falls due soonest come first.
+//
+// A supplier Marg has a balance for is worked out from Marg (GetMargOwe):
+// each bill's remaining is its share of that balance less what Marg doesn't
+// have yet, and its debit notes are already in that balance (so none are
+// listed to take off again).
 func Dues(ctx context.Context, db *pgxpool.Pool, from string, older bool, search string) ([]SupplierDues, error) {
-	rows, err := db.Query(ctx, `
-		SELECT `+invoiceColumns+`
-		FROM v_purchase_invoices i `+invSupplierSQL+`
-		WHERE ($2 OR i.bill_date >= $1::date)
-		  AND i.total - `+usedSQL+` > 0.5
-		  AND ($3 = '' OR i.supplier_bill_no ILIKE '%' || $3 || '%' OR i.marg_no ILIKE $3 || '%'
-		       OR `+supplierNameSQL+` ILIKE '%' || $3 || '%' OR m.code ILIKE $3)
-		ORDER BY i.bill_date, i.invoice_key
-		LIMIT 3000`, from, older, strings.TrimSpace(search))
+	mo, err := AllOwe(ctx, db)
 	if err != nil {
 		return nil, err
 	}
-	list, err := scanInvoices(rows)
+	owedKeys := []string{}
+	for k, b := range mo.Bills {
+		if b.ToPay > 0.5 {
+			owedKeys = append(owedKeys, k)
+		}
+	}
+	rows, err := db.Query(ctx, `
+		SELECT `+invoiceColumns+`
+		FROM v_purchase_invoices i `+invSupplierSQL+`
+		WHERE (($2 OR i.bill_date >= $1::date) AND i.total - `+usedSQL+` > 0.5 OR i.invoice_key = ANY($4))
+		  AND ($3 = '' OR i.supplier_bill_no ILIKE '%' || $3 || '%' OR i.marg_no ILIKE $3 || '%'
+		       OR `+supplierNameSQL+` ILIKE '%' || $3 || '%' OR m.code ILIKE $3)
+		ORDER BY i.bill_date, i.invoice_key
+		LIMIT 3000`, from, older, strings.TrimSpace(search), owedKeys)
 	if err != nil {
 		return nil, err
+	}
+	all, err := scanInvoices(rows)
+	if err != nil {
+		return nil, err
+	}
+	var list []Invoice
+	for _, v := range all {
+		if mo.Known(BillKey(&v)) {
+			if v.Kind != "invoice" {
+				continue // in Marg's balance already
+			}
+			mo.applyOwe(&v)
+			if v.Remaining <= 0.5 {
+				continue
+			}
+		}
+		list = append(list, v)
 	}
 	today := time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
 	idx := map[string]int{}
@@ -694,6 +730,7 @@ var ErrNameTaken = errors.New("another manufacturer already has that name")
 // name (or newName when given, for names Marg cut short), and every PO with
 // its old name follows, each change logged on the PO.
 func LinkMargParties(ctx context.Context, db *pgxpool.Pool, id uuid.UUID, parties []string, rename bool, newName string, actor *uuid.UUID) error {
+	defer ForgetOwe() // what is owed may have changed
 	tx, err := db.Begin(ctx)
 	if err != nil {
 		return err
@@ -754,6 +791,7 @@ func LinkMargParties(ctx context.Context, db *pgxpool.Pool, id uuid.UUID, partie
 }
 
 func SetCreditDays(ctx context.Context, db *pgxpool.Pool, id uuid.UUID, days *int) error {
+	defer ForgetOwe() // what is owed may have changed
 	tag, err := db.Exec(ctx, `UPDATE manufacturers SET credit_days = $2, updated_at = NOW() WHERE id = $1`, id, days)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrNotFound

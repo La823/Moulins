@@ -432,6 +432,8 @@ func MakeBillChequeHandler(db *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, "set the next cheque number first", http.StatusConflict)
 		case errors.Is(err, cheques.ErrBillPaid):
 			http.Error(w, "this bill is already paid", http.StatusConflict)
+		case errors.Is(err, cheques.ErrNothingOwed):
+			http.Error(w, "by Marg, nothing is left to pay on this bill — it's paid (or what's left is on a cheque or debit note Marg doesn't have yet)", http.StatusConflict)
 		case errors.Is(err, cheques.ErrNotesCoverBill):
 			http.Error(w, "the debit notes on this bill cover all of it — no cheque to make", http.StatusConflict)
 		case errors.Is(err, cheques.ErrUnknownInvoice):

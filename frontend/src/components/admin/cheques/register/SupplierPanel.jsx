@@ -15,7 +15,7 @@ import { apiFetch } from "@/lib/api";
 import MargLedgerPanel from "@/components/admin/MargLedgerPanel";
 import { Btn, Money, PAY_STATES, PayStateBadge, Popover, billPayState } from "@/components/admin/cheques/ui";
 import { fmtDate, inr } from "@/lib/format";
-import { DebitNoteButton, DebitNoteForm, RemarksButton, notesLeft } from "./BillExtras";
+import { DebitNoteButton, DebitNoteForm, RemarksButton, billState, notesLeft } from "./BillExtras";
 import OwedTab from "./OwedTab";
 
 const NOTE_STATUS = {
@@ -166,9 +166,10 @@ function BillsTab({ p, say, after }) {
       ) : (
         <div className="rounded-2xl bg-white border border-stone-200 divide-y divide-gray-100">
           {bills.map((b) => {
-            const st = billPayState(b.payments, b.remaining);
-            const dn = notesLeft(b);
-            const covered = b.remaining > 0.5 && dn > 0.5 && b.remaining - dn <= 0.5;
+            const st = billState(b, billPayState);
+            // from Marg: remaining is already net of debit notes made here
+            const dn = b.marg_based ? b.pending_notes : notesLeft(b);
+            const covered = b.marg_based ? b.owed > 0.5 && b.remaining <= 0.5 && b.pending_notes > 0.5 : b.remaining > 0.5 && dn > 0.5 && b.remaining - dn <= 0.5;
             return (
               <div key={b.invoice_key} className={`px-3.5 py-2.5 ${covered ? "bg-emerald-50/60" : PAY_STATES[st].row}`}>
                 <div className="flex items-start gap-3">
@@ -200,16 +201,17 @@ function BillsTab({ p, say, after }) {
                   </div>
                   <div className="text-right shrink-0">
                     <Money v={b.total} className="text-gray-900 font-medium" />
-                    {b.remaining > 0.5 && b.used > 0.5 && <div className="text-[11px] text-amber-700">{inr(b.remaining)} left</div>}
-                    {dn > 0.5 && b.remaining > 0.5 && (
+                    {!b.marg_based && b.remaining > 0.5 && b.used > 0.5 && <div className="text-[11px] text-amber-700">{inr(b.remaining)} left</div>}
+                    {b.marg_based && b.owed > 0.5 && b.owed < b.total - 0.5 && <div className="text-[11px] text-amber-700">{inr(b.owed)} still owed</div>}
+                    {dn > 0.5 && (b.marg_based || b.remaining > 0.5) && (
                       <div className="text-[12px] tabular-nums">
                         <div className="text-emerald-700 font-medium">− {inr(dn)}</div>
-                        <div className="text-gray-900 font-semibold">= {inr(Math.max(0, b.remaining - dn))} cheque</div>
+                        <div className="text-gray-900 font-semibold">= {inr(b.marg_based ? b.remaining : Math.max(0, b.remaining - dn))} to pay</div>
                       </div>
                     )}
                     <div className="mt-1 flex justify-end gap-0.5">
                       <RemarksButton b={b} say={say} onChanged={after} />
-                      {b.remaining > 0.5 && !covered && <DebitNoteButton b={b} say={say} onDone={after} />}
+                      {(b.remaining > 0.5 || (b.marg_based && b.owed > 0.5)) && !covered && <DebitNoteButton b={b} say={say} onDone={after} />}
                     </div>
                   </div>
                 </div>

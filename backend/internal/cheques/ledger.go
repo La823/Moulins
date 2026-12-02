@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -76,6 +77,7 @@ type LedgerMonth struct {
 //	                Marg entries that change what we owe but aren't bills or payments
 //	marg_not_ours   a Marg payment whose cheque number isn't in our cheques
 //	amount_differs  the same cheque number, a different amount
+//	number_differs  the same payment (amount, date within 3 days), a different number
 //	ours_not_in_marg one of our cheques Marg doesn't have
 //	ours_dated_later one of our cheques dated after today (Marg can't have it yet)
 type LedgerCheck struct {
@@ -87,6 +89,8 @@ type LedgerCheck struct {
 	Bank       *string  `json:"bank,omitempty"`
 	PaymentID  *int64   `json:"payment_id,omitempty"`
 	MargAmount *float64 `json:"marg_amount,omitempty"`
+	// number_differs: Marg's number for the same payment (ChequeNo is ours)
+	MargChequeNo *string `json:"marg_cheque_no,omitempty"`
 }
 
 // ManufacturerAccount is a manufacturer's year in Marg's live ledger.
@@ -247,7 +251,8 @@ func ledgerChecks(ctx context.Context, db *pgxpool.Pool, a *ManufacturerAccount,
 	rows, err = db.Query(ctx, `
 		SELECT p.id, p.cheque_no, p.bank, to_char(p.payment_date, 'YYYY-MM-DD'), p.amount::float8
 		FROM supplier_payments p
-		WHERE p.method = 'cheque' AND p.status NOT IN ('cancelled', 'queued') AND p.payment_date >= $2::date
+		WHERE p.method = 'cheque' AND p.status NOT IN ('cancelled', 'queued') AND p.payment_date >= $2::date - 365
+		  AND p.source <> 'import' -- only cheques made in this app: Marg has the Excel import's payments
 		  AND (p.manufacturer_id IN (SELECT manufacturer_id FROM manufacturer_marg_parties WHERE party_code = ANY($1))
 		       OR p.marg_party_code = ANY($1))
 		ORDER BY p.payment_date, p.id`, a.PartyCodes, from)
@@ -272,6 +277,7 @@ func ledgerChecks(ctx context.Context, db *pgxpool.Pool, a *ManufacturerAccount,
 	}
 	rows.Close()
 
+	var pays []int // Marg payments, matched to our cheques after the loop
 	for i := range all {
 		e := &all[i]
 		switch e.Kind {
@@ -296,38 +302,8 @@ func ledgerChecks(ctx context.Context, db *pgxpool.Pool, a *ManufacturerAccount,
 			}
 			if e.ChequeNo == nil {
 				a.NoChequeNo++
-				continue
 			}
-			list := byNo[normNo(*e.ChequeNo)]
-			if len(list) == 0 {
-				e.Flag = "marg_not_ours"
-				break
-			}
-			var best *ours
-			for _, o := range list {
-				if !o.hit && absf(o.amount-e.Amount) < 1 {
-					best = o
-					break
-				}
-			}
-			if best == nil {
-				for _, o := range list {
-					if !o.hit {
-						best = o
-						break
-					}
-				}
-			}
-			if best == nil {
-				continue
-			}
-			best.hit = true
-			if absf(best.amount-e.Amount) >= 1 {
-				e.Flag = "amount_differs"
-				id, amt := best.id, e.Amount
-				a.Checks = append(a.Checks, LedgerCheck{Kind: "amount_differs", Date: e.Date, Amount: best.amount, MargAmount: &amt,
-					Text: e.Narration, ChequeNo: e.ChequeNo, Bank: best.bank, PaymentID: &id})
-			}
+			pays = append(pays, i) // matched below, in passes
 			continue
 		default:
 			continue
@@ -337,8 +313,78 @@ func ledgerChecks(ctx context.Context, db *pgxpool.Pool, a *ManufacturerAccount,
 			a.Checks = append(a.Checks, LedgerCheck{Kind: e.Flag, Date: e.Date, Amount: amt, Text: e.Narration, ChequeNo: e.ChequeNo})
 		}
 	}
+	// Marg's payments to our cheques, in passes so a shifted run of numbers
+	// (our HDFC 138–141 are Marg's 139–142) pairs by amount, not by number:
+	// 1 the same number and amount, 2 the same amount within 3 days (number
+	// differs), 3 the same number with a different amount
+	within := func(a string, b *string, days int) bool {
+		if b == nil {
+			return false
+		}
+		x, e1 := time.Parse("2006-01-02", a)
+		y, e2 := time.Parse("2006-01-02", *b)
+		return e1 == nil && e2 == nil && x.Sub(y).Abs() <= time.Duration(days)*24*time.Hour
+	}
+	sameNo := func(e *LedgerEntry, o *ours) bool {
+		if e.ChequeNo == nil {
+			return false
+		}
+		for _, n := range o.nums {
+			if n == normNo(*e.ChequeNo) {
+				return true
+			}
+		}
+		return false
+	}
+	matched := map[int]*ours{}
+	kindOf := map[int]string{}
+	pass := func(rule func(e *LedgerEntry, o *ours) bool, kind string) {
+		for _, i := range pays {
+			if matched[i] != nil {
+				continue
+			}
+			e := &all[i]
+			for _, o := range mine {
+				if !o.hit && rule(e, o) {
+					o.hit, matched[i], kindOf[i] = true, o, kind
+					break
+				}
+			}
+		}
+	}
+	pass(func(e *LedgerEntry, o *ours) bool { return sameNo(e, o) && absf(o.amount-e.Amount) < 1 }, "")
+	pass(func(e *LedgerEntry, o *ours) bool { return absf(o.amount-e.Amount) < 1 && within(e.Date, o.date, 3) }, "number_differs")
+	// the same amount on our date with its day and month swapped (the Excel
+	// import read some 1 Oct as 10 Jan) — exactly that mistake, nothing wider
+	pass(func(e *LedgerEntry, o *ours) bool {
+		sw := swappedDate(o.date)
+		return absf(o.amount-e.Amount) < 1 && within(e.Date, sw, 3)
+	}, "number_differs")
+	pass(sameNo, "amount_differs")
+	for _, i := range pays {
+		e := &all[i]
+		amt := absf(e.Amount)
+		o := matched[i]
+		switch {
+		case o == nil:
+			continue // a Marg payment with no app cheque: normal (Marg is the record)
+		case kindOf[i] == "number_differs":
+			if e.ChequeNo == nil {
+				continue // Marg has no number for it: the amount and date are the match
+			}
+			e.Flag = "number_differs"
+			id := o.id
+			a.Checks = append(a.Checks, LedgerCheck{Kind: "number_differs", Date: e.Date, Amount: amt, Text: e.Narration,
+				ChequeNo: o.no, Bank: o.bank, PaymentID: &id, MargChequeNo: e.ChequeNo})
+		case kindOf[i] == "amount_differs":
+			e.Flag = "amount_differs"
+			id, ma := o.id, e.Amount
+			a.Checks = append(a.Checks, LedgerCheck{Kind: "amount_differs", Date: e.Date, Amount: o.amount, MargAmount: &ma,
+				Text: e.Narration, ChequeNo: e.ChequeNo, Bank: o.bank, PaymentID: &id})
+		}
+	}
 	for _, o := range mine {
-		if o.hit {
+		if o.hit || (o.date != nil && *o.date < from) { // last year's: only there to be matched
 			continue
 		}
 		kind := "ours_not_in_marg"
@@ -400,4 +446,18 @@ func fmt2(n int) string {
 		return "0" + strconv.Itoa(n)
 	}
 	return strconv.Itoa(n)
+}
+
+// swappedDate is d with its day and month swapped ("2026-01-10" → "2026-10-01"),
+// or nil when that isn't a date (day over 12, or the same both ways).
+func swappedDate(d *string) *string {
+	if d == nil || len(*d) != 10 {
+		return nil
+	}
+	t, err := time.Parse("2006-01-02", *d)
+	if err != nil || t.Day() > 12 || t.Day() == int(t.Month()) {
+		return nil
+	}
+	sw := time.Date(t.Year(), time.Month(t.Day()), int(t.Month()), 0, 0, 0, 0, time.UTC).Format("2006-01-02")
+	return &sw
 }
