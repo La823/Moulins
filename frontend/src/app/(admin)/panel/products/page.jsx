@@ -1,1136 +1,465 @@
 "use client";
 
-import { Suspense, useState, useEffect, useRef } from "react";
+// Products (staff): the whole catalogue in one compact table. Every product
+// loads at once (GET /admin/products/table — a few hundred lean rows), so
+// search runs as you type and filters, sorting and the summary cards work
+// with no reloads. Tabs: All · Needs content (missing images, directions,
+// safety or e-detailing — what the app shows) · Hidden. Rows show what staff
+// open a product to check: price against MRP, the current Marg batch with
+// expiry and stock, licence, inventory code and how complete the content is.
+// Categories are set in place; hiding asks first; the rest is on the
+// product page.
+
+import { Suspense, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import {
+  ArrowDown, ArrowUp, ArrowUpDown, BookOpen, CalendarClock, ChevronLeft, ChevronRight, CircleCheck, EyeOff, Filter, ImageOff, MoreHorizontal,
+  Package, Pencil, Plus, Tag, Trash2, Warehouse,
+} from "lucide-react";
 import { apiFetch } from "@/lib/api";
-import Loader from "@/components/Loader";
+import PageHeader, { bandBtn, bandGhostBtn } from "@/components/admin/ui/PageHeader";
+import { Btn, Chip, Empty, Money, Popover, SearchBox, StatCard, cardCls, thCls, useToast } from "@/components/admin/ui/kit";
+import { BatchChip, CONTENT, CategoryPicker, ConfirmDialog, ContentMeter, expiringSoon, missingOf, needsContent } from "@/components/admin/products/ui";
+import NewProductDrawer from "@/components/admin/products/NewProductDrawer";
+
+const PER_PAGE = 50;
+// summary cards; each filters the table
+const CARDS = {
+  no_images: { label: "No images", icon: ImageOff, tone: "red", test: (p) => !p.content.images },
+  no_directions: { label: "Missing directions", icon: BookOpen, tone: "amber", test: (p) => !p.content.directions },
+  expiring: { label: "Batch expires < 6 months", icon: CalendarClock, tone: "red", test: (p) => expiringSoon(p.batch_exp) },
+};
+const SORTS = {
+  name: (p) => p.name.toLowerCase(),
+  product_id: (p) => p.product_id ?? 1e9,
+  inventory_code: (p) => p.inventory_code || "~",
+  price: (p) => p.price ?? 0,
+  stock: (p) => p.stock ?? -1,
+  expiry: (p) => p.batch_exp || "9999",
+  content: (p) => CONTENT.length - missingOf(p).length,
+};
 
 export default function AdminProducts() {
   return (
     <Suspense fallback={null}>
-      <AdminProductsInner />
+      <ProductsPage />
     </Suspense>
   );
 }
 
-function ContentBadge({ label, filled }) {
-  return (
-    <span
-      title={filled ? `${label} added` : `${label} not added`}
-      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium ${
-        filled ? "bg-green-50 text-green-700" : "bg-gray-100 text-gray-400"
-      }`}
-    >
-      <span className={`w-1.5 h-1.5 rounded-full ${filled ? "bg-green-500" : "bg-gray-300"}`} />
-      {label}
-    </span>
-  );
-}
-
-function AdminProductsInner() {
+function ProductsPage() {
   const router = useRouter();
-  const searchParams = useSearchParams();
-  const categoryFilter = searchParams.get("category") || "";
-  const formFilter = searchParams.get("form") || "";
-
-  const [products, setProducts] = useState([]);
-  const [inventoryCodes, setInventoryCodes] = useState({}); // { [productId]: "T-14" }
-  const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
-  const [total, setTotal] = useState(0);
-  const [totalPages, setTotalPages] = useState(0);
-  const limit = 20;
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({
-    product_id: "",
-    name: "",
-    description: "",
-    price: "",
-    moq: "",
-    edetailing: "",
-  });
-  const [selectedCategories, setSelectedCategories] = useState(
-    categoryFilter ? [categoryFilter] : []
-  );
-  const [imageFiles, setImageFiles] = useState([]);
-  const [pdfFiles, setPdfFiles] = useState([]);
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
-  const [catDropdownOpen, setCatDropdownOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const [searchInput, setSearchInput] = useState("");
-  const [imageCountFilter, setImageCountFilter] = useState(""); // "", "1", "2", "3plus"
-  // "", "<licence type id>", or "none" for unclassified. Seeded from the URL
-  // so the links on the Licence Types page arrive with the filter applied.
-  const [licenceFilter, setLicenceFilter] = useState(
-    () => searchParams.get("licence_type") || "",
-  );
-  const [licenceTypes, setLicenceTypes] = useState([]);
-  // "", "<zone code>", or "none". Pairs with sorting by inventory code, which
-  // orders by zone then serial — so picking a zone gives that zone's products
-  // in shelf order.
-  const [zoneFilter, setZoneFilter] = useState(
-    () => searchParams.get("zone") || "",
-  );
+  const params = useSearchParams();
+  const [rows, setRows] = useState(null);
+  const [failed, setFailed] = useState("");
+  const [categories, setCategories] = useState([]);
+  const [licences, setLicences] = useState([]);
   const [zones, setZones] = useState([]);
 
-  useEffect(() => {
-    apiFetch("/admin/product-licence-types")
-      .then((data) => setLicenceTypes(Array.isArray(data) ? data : []))
-      .catch(() => {});
-    // The endpoint returns {zones, forms}, not a bare array.
-    apiFetch("/admin/warehouse-zones")
-      .then((data) => setZones(data?.zones || []))
-      .catch(() => {});
-  }, []);
-  const catRef = useRef(null);
-
-  const [categoryOptions, setCategoryOptions] = useState([]);
-
-  useEffect(() => {
-    apiFetch("/products/categories")
-      .then((data) => setCategoryOptions(Array.isArray(data) ? data.map((c) => c.name) : []))
-      .catch(console.error);
-  }, []);
-
-  const [formFilterOptions, setFormFilterOptions] = useState([]);
+  // filters start from the address, so links from Licence Types, Warehouse
+  // Zones and the categories pages land pre-filtered
+  const [tab, setTab] = useState(params.get("tab") || "");
+  const [q, setQ] = useState(params.get("q") || "");
+  const [f, setF] = useState(() => ({
+    category: params.get("category") || "",
+    form: params.get("form") || "",
+    licence: params.get("licence_type") || "",
+    zone: params.get("zone") || "",
+    tag: params.get("tag") || "",
+    missing: params.get("missing") || "",
+  }));
+  const [card, setCard] = useState(params.get("card") || "");
+  const [sort, setSort] = useState({ key: params.get("zone") ? "inventory_code" : "name", dir: 1 });
+  const [page, setPage] = useState(1);
+  const [creating, setCreating] = useState(false);
+  const [ask, setAsk] = useState(null);
+  const [toast, say] = useToast();
 
   useEffect(() => {
-    apiFetch("/products/forms")
-      .then((data) => setFormFilterOptions(Array.isArray(data) ? data : []))
-      .catch(console.error);
-  }, []);
-
-  // sort_by: "name" | "product_id" | "price" | "inventory_code"
-  const [sortBy, setSortBy] = useState("name");
-  const [sortDir, setSortDir] = useState("asc");
-
-  const [selectedTags, setSelectedTags] = useState([]);
-  const [tagDropdownOpen, setTagDropdownOpen] = useState(false);
-  const [tagOptions, setTagOptions] = useState([]);
-  const tagRef = useRef(null);
-
-  useEffect(() => {
-    apiFetch("/products/tags")
-      .then((data) => setTagOptions(Array.isArray(data) ? data : []))
-      .catch(console.error);
-  }, []);
-
-  const toggleTag = (tag) => {
-    setSelectedTags((prev) =>
-      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
-    );
-  };
-
-  const tagColor = (name) => tagOptions.find((t) => t.name === name)?.color || "#6B7280";
-
-  const fetchProducts = async (p = page, q = search) => {
-    try {
-      setLoading(true);
-      const params = new URLSearchParams({ page: p, limit });
-      if (q) params.set("search", q);
-      if (categoryFilter) params.set("category", categoryFilter);
-      if (formFilter) params.set("form", formFilter);
-      if (imageCountFilter) params.set("image_count", imageCountFilter);
-      if (licenceFilter) params.set("licence_type", licenceFilter);
-      if (zoneFilter) params.set("zone", zoneFilter);
-      params.set("sort_by", sortBy);
-      params.set("sort_dir", sortDir);
-      const data = await apiFetch(`/admin/products?${params}`);
-      setProducts(data.products || []);
-      setInventoryCodes(data.inventory_codes || {});
-      setTotal(data.total || 0);
-      setTotalPages(data.total_pages || 0);
-    } catch (err) {
-      console.error(err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    setPage(1);
-  }, [categoryFilter]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [formFilter]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [imageCountFilter]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [licenceFilter]);
-
-  useEffect(() => {
-    setPage(1);
-  }, [sortBy, sortDir]);
-
-  useEffect(() => {
-    fetchProducts(page, search);
-  }, [page, search, categoryFilter, formFilter, imageCountFilter, licenceFilter, zoneFilter, sortBy, sortDir]);
-
-  const handleSearchChange = (e) => {
-    setSearchInput(e.target.value);
-  };
-
-  const handleSearchKeyDown = (e) => {
-    if (e.key === "Enter") {
-      setPage(1);
-      setSearch(searchInput);
-    }
-  };
-
-  // Close category/tag dropdowns on outside click
-  useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (catRef.current && !catRef.current.contains(e.target)) {
-        setCatDropdownOpen(false);
-      }
-      if (tagRef.current && !tagRef.current.contains(e.target)) {
-        setTagDropdownOpen(false);
-      }
+    let off = false;
+    apiFetch("/admin/products/table")
+      .then((d) => !off && setRows(d.products || []))
+      .catch((e) => !off && setFailed(e.message || "Could not load products"));
+    return () => {
+      off = true;
     };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
-
-  const toggleCategory = (cat) => {
-    setSelectedCategories((prev) =>
-      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-    );
-  };
-
-  const uploadFileToS3 = async (file, urlEndpoint) => {
-    const { upload_url, key } = await apiFetch(urlEndpoint, {
-      method: "POST",
-      body: JSON.stringify({ filename: file.name }),
-    });
-    await fetch(upload_url, {
-      method: "PUT",
-      body: file,
-      headers: { "Content-Type": file.type },
-    });
-    return key;
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError("");
-    setSubmitting(true);
-
-    try {
-      // Create product first (no image_key — images are separate now)
-      const { id: productId } = await apiFetch("/admin/products", {
-        method: "POST",
-        body: JSON.stringify({
-          product_id: form.product_id ? parseInt(form.product_id) : null,
-          name: form.name,
-          description: form.description,
-          price: parseFloat(form.price),
-          categories: selectedCategories,
-          tags: selectedTags,
-          moq: form.moq ? parseInt(form.moq) : null,
-          edetailing: form.edetailing || null,
-        }),
-      });
-
-      // Upload images and attach to product
-      for (let i = 0; i < imageFiles.length; i++) {
-        const imageKey = await uploadFileToS3(
-          imageFiles[i],
-          "/admin/products/upload-url"
-        );
-        await apiFetch(`/admin/products/${productId}/images`, {
-          method: "POST",
-          body: JSON.stringify({ image_key: imageKey, sort_order: i }),
-        });
-      }
-
-      // Upload PDFs and attach to product
-      for (const pdf of pdfFiles) {
-        const fileKey = await uploadFileToS3(
-          pdf.file,
-          "/admin/products/document-upload-url"
-        );
-        await apiFetch(`/admin/products/${productId}/documents`, {
-          method: "POST",
-          body: JSON.stringify({ name: pdf.name, file_key: fileKey }),
-        });
-      }
-
-      // Reset form
-      setForm({ product_id: "", name: "", description: "", price: "", moq: "", edetailing: "" });
-      setSelectedCategories([]);
-      setSelectedTags([]);
-      setImageFiles([]);
-      setPdfFiles([]);
-      setShowForm(false);
-      fetchProducts();
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const handleAddImages = (e) => {
-    const files = Array.from(e.target.files);
-    if (files.length === 0) return;
-    setImageFiles([...imageFiles, ...files]);
-    e.target.value = "";
-  };
-
-  const removeImage = (index) => {
-    setImageFiles(imageFiles.filter((_, i) => i !== index));
-  };
-
-  const handleAddPdf = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const displayName = file.name.replace(/\.pdf$/i, "");
-    setPdfFiles([...pdfFiles, { file, name: displayName }]);
-    e.target.value = "";
-  };
-
-  const removePdf = (index) => {
-    setPdfFiles(pdfFiles.filter((_, i) => i !== index));
-  };
-
-  const handleDeleteImage = async (imgId) => {
-    try {
-      await apiFetch(`/admin/products/images/${imgId}`, { method: "DELETE" });
-      fetchProducts();
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  const setImageVisualAidLocal = (imgId, visualAid) => {
-    setProducts((prev) =>
-      prev.map((p) => ({
-        ...p,
-        images: (p.images || []).map((img) =>
-          img.id === imgId ? { ...img, visual_aid: visualAid } : img
-        ),
-      }))
-    );
-  };
-
-  const handleToggleVisualAid = async (imgId, visualAid) => {
-    setImageVisualAidLocal(imgId, visualAid);
-    try {
-      await apiFetch(`/admin/products/images/${imgId}/visual-aid`, {
-        method: "PATCH",
-        body: JSON.stringify({ visual_aid: visualAid }),
-      });
-    } catch (err) {
-      setImageVisualAidLocal(imgId, !visualAid);
-      alert(err.message);
-    }
-  };
-
-  const setImageHiddenLocal = (imgId, hidden) => {
-    setProducts((prev) =>
-      prev.map((p) => ({
-        ...p,
-        images: (p.images || []).map((img) =>
-          img.id === imgId ? { ...img, hidden } : img
-        ),
-      }))
-    );
-  };
-
-  const handleToggleHidden = async (imgId, hidden) => {
-    setImageHiddenLocal(imgId, hidden);
-    try {
-      await apiFetch(`/admin/products/images/${imgId}/hidden`, {
-        method: "PATCH",
-        body: JSON.stringify({ hidden }),
-      });
-    } catch (err) {
-      setImageHiddenLocal(imgId, !hidden);
-      alert(err.message);
-    }
-  };
-
-  const handleDeleteDoc = async (docId) => {
-    try {
-      await apiFetch(`/admin/products/documents/${docId}`, {
-        method: "DELETE",
-      });
-      fetchProducts();
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  const handleDelete = async (id) => {
-    if (!confirm("Delete this product?")) return;
-    try {
-      await apiFetch(`/admin/products/${id}`, { method: "DELETE" });
-      setProducts(products.filter((p) => p.id !== id));
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  const toggleActive = async (product) => {
-    try {
-      await apiFetch(`/admin/products/${product.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ is_active: !product.is_active }),
-      });
-      fetchProducts();
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  const [catEditorOpenFor, setCatEditorOpenFor] = useState(null);
-  const listCatRef = useRef(null);
-
   useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (listCatRef.current && !listCatRef.current.contains(e.target)) {
-        setCatEditorOpenFor(null);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
+    apiFetch("/products/categories").then((d) => setCategories((d || []).map((c) => c.name))).catch(() => {});
+    apiFetch("/admin/product-licence-types").then((d) => setLicences(Array.isArray(d) ? d : [])).catch(() => {});
+    apiFetch("/admin/warehouse-zones").then((d) => setZones(d?.zones || [])).catch(() => {});
   }, []);
 
-  const toggleProductCategory = async (product, cat) => {
-    const current = product.categories || [];
-    const updated = current.includes(cat)
-      ? current.filter((c) => c !== cat)
-      : [...current, cat];
+  // keep the address in step, so a filtered view can be shared or reloaded
+  useEffect(() => {
+    const qs = new URLSearchParams();
+    if (tab) qs.set("tab", tab);
+    if (q) qs.set("q", q);
+    if (card) qs.set("card", card);
+    if (f.category) qs.set("category", f.category);
+    if (f.form) qs.set("form", f.form);
+    if (f.licence) qs.set("licence_type", f.licence);
+    if (f.zone) qs.set("zone", f.zone);
+    if (f.tag) qs.set("tag", f.tag);
+    if (f.missing) qs.set("missing", f.missing);
+    const s = qs.toString();
+    window.history.replaceState(null, "", s ? `?${s}` : window.location.pathname);
+  }, [tab, q, card, f]);
 
-    // Optimistic update so the dropdown feels instant
-    setProducts((prev) =>
-      prev.map((p) => (p.id === product.id ? { ...p, categories: updated } : p))
-    );
+  const all = useMemo(() => rows || [], [rows]);
+  const forms = useMemo(() => [...new Set(all.map((p) => p.product_form).filter(Boolean))].sort(), [all]);
+  const tags = useMemo(() => [...new Set(all.flatMap((p) => p.tags))].sort(), [all]);
+  const inTab = useMemo(
+    () => all.filter((p) => (tab === "hidden" ? !p.is_active : tab === "needs" ? p.is_active && needsContent(p) : true)),
+    [all, tab],
+  );
 
+  const shown = useMemo(() => {
+    const words = q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const out = inTab.filter((p) => {
+      if (words.length) {
+        const hay = `${p.name} ${p.product_id ?? ""} #${p.product_id ?? ""} ${p.marg_code || ""} ${p.inventory_code || ""} ${p.batch || ""}`.toLowerCase();
+        if (!words.every((w) => hay.includes(w))) return false;
+      }
+      if (f.category && !p.categories.includes(f.category)) return false;
+      if (f.form && p.product_form !== f.form) return false;
+      if (f.licence && (f.licence === "none" ? p.licence_type_id != null : String(p.licence_type_id) !== f.licence)) return false;
+      if (f.zone && (f.zone === "none" ? p.zone : p.zone !== f.zone)) return false;
+      if (f.tag && !p.tags.includes(f.tag)) return false;
+      if (f.missing && p.content[f.missing]) return false;
+      if (card && !CARDS[card].test(p)) return false;
+      return true;
+    });
+    const key = SORTS[sort.key];
+    return out.sort((a, b) => {
+      const x = key(a), y = key(b);
+      return (x < y ? -1 : x > y ? 1 : 0) * sort.dir;
+    });
+  }, [inTab, q, f, card, sort]);
+
+  const pages = Math.max(1, Math.ceil(shown.length / PER_PAGE));
+  const pg = Math.min(page, pages);
+  const pageRows = shown.slice((pg - 1) * PER_PAGE, pg * PER_PAGE);
+  const filterCount = Object.values(f).filter(Boolean).length;
+  const anyFilter = !!(q || filterCount || card);
+  const set = (patch) => {
+    setF((x) => ({ ...x, ...patch }));
+    setPage(1);
+  };
+  const clearAll = () => {
+    setQ("");
+    setCard("");
+    setF({ category: "", form: "", licence: "", zone: "", tag: "", missing: "" });
+    setPage(1);
+  };
+  const sortBy = (key) => setSort((s) => ({ key, dir: s.key === key ? -s.dir : 1 }));
+
+  // ---- changes -------------------------------------------------------------
+  const patchRow = (id, patch) => setRows((rs) => rs.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+
+  const setActive = async (p, on) => {
+    patchRow(p.id, { is_active: on });
     try {
-      await apiFetch(`/admin/products/${product.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ categories: updated }),
-      });
-    } catch (err) {
-      alert(err.message);
-      fetchProducts();
+      await apiFetch(`/admin/products/${p.id}`, { method: "PUT", body: JSON.stringify({ is_active: on }) });
+      say(on ? `${p.name} is showing in the app again.` : `${p.name} is hidden from partners.`, false, on ? null : { label: "Undo", run: () => setActive(p, true) });
+    } catch (e) {
+      patchRow(p.id, { is_active: !on });
+      say(e.message || "Could not change it", true);
+    }
+  };
+  const askHide = (p) =>
+    setAsk({ title: `Hide ${p.name}?`, body: "Partners stop seeing it in the app and can't order it. You can show it again any time.", confirm: "Hide product", run: () => setActive(p, false) });
+
+  const toggleCategory = async (p, c) => {
+    const before = p.categories;
+    const next = before.includes(c) ? before.filter((x) => x !== c) : [...before, c].sort();
+    patchRow(p.id, { categories: next });
+    try {
+      await apiFetch(`/admin/products/${p.id}`, { method: "PUT", body: JSON.stringify({ categories: next }) });
+    } catch (e) {
+      patchRow(p.id, { categories: before });
+      say(e.message || "Could not save the categories", true);
     }
   };
 
-  if (loading) return <Loader label="Loading products..." />;
+  const askDelete = (p) =>
+    setAsk({
+      title: `Delete ${p.name}?`,
+      body: "It goes from the catalogue for good, with its images. Old orders keep their lines. To stop selling it for now, hide it instead.",
+      confirm: "Delete for good",
+      tone: "danger",
+      run: async () => {
+        try {
+          await apiFetch(`/admin/products/${p.id}`, { method: "DELETE" });
+          setRows((rs) => rs.filter((x) => x.id !== p.id));
+          say(`${p.name} deleted.`);
+        } catch (e) {
+          say(e.message || "Could not delete it", true);
+        }
+      },
+    });
+
+  const count = (test) => all.filter((p) => p.is_active && test(p)).length;
+  const activeN = all.filter((p) => p.is_active).length;
 
   return (
     <>
-      <div className="flex items-center justify-between mb-4">
-        <div>
-          <h2 className="text-lg font-semibold text-gray-800">Products</h2>
-          {categoryFilter && (
-            <p className="text-xs text-gray-500 mt-1">
-              Filtered by category:{" "}
-              <span className="font-medium text-gray-700">{categoryFilter}</span>{" "}
-              <button
-                onClick={() => router.push("/panel/products")}
-                className="text-blue-600 hover:underline ml-1"
-              >
-                Clear
-              </button>
-            </p>
-          )}
-          {formFilter && (
-            <p className="text-xs text-gray-500 mt-1">
-              Filtered by product form:{" "}
-              <span className="font-medium text-gray-700">{formFilter}</span>{" "}
-              <button
-                onClick={() => router.push("/panel/products")}
-                className="text-blue-600 hover:underline ml-1"
-              >
-                Clear
-              </button>
-            </p>
-          )}
-        </div>
-        <button
-          onClick={() => {
-            if (!showForm && categoryFilter && !selectedCategories.includes(categoryFilter)) {
-              setSelectedCategories((prev) => [...prev, categoryFilter]);
-            }
-            setShowForm(!showForm);
-          }}
-          className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800"
-        >
-          {showForm ? "Cancel" : "Add Product"}
-        </button>
+      <PageHeader
+        icon={Package}
+        title="Products"
+        subtitle="The catalogue partners order from in the app: price, Marg batch, content and images."
+        actions={
+          <>
+            <button type="button" onClick={() => router.push("/panel/marg-products")} className={bandGhostBtn(false)}>
+              <Warehouse className="size-4" /> Marg products
+            </button>
+            <button type="button" onClick={() => setCreating(true)} className={bandBtn(false)}>
+              <Plus className="size-4" /> New product
+            </button>
+          </>
+        }
+        tabs={[
+          { k: "", label: "All products", count: all.length },
+          { k: "needs", label: "Needs content", icon: Pencil, count: all.filter((p) => p.is_active && needsContent(p)).length },
+          { k: "hidden", label: "Hidden", icon: EyeOff, count: all.length - activeN },
+        ]}
+        active={tab}
+        onTab={(k) => {
+          setTab(k);
+          setPage(1);
+        }}
+      />
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-5">
+        <StatCard icon={CircleCheck} label="Active in the app" value={rows ? activeN : "…"} sub={rows ? `${all.length - activeN} hidden` : ""} tone="sky"
+          onClick={() => { setTab(""); setCard(""); setPage(1); }} active={!tab && !card} />
+        {Object.entries(CARDS).map(([k, c]) => (
+          <StatCard key={k} icon={c.icon} label={c.label} value={rows ? count(c.test) : "…"} sub="active products" tone={c.tone}
+            onClick={() => { setCard(card === k ? "" : k); setPage(1); }} active={card === k} />
+        ))}
       </div>
 
-      <div className="flex items-center gap-2 mb-4">
-        <input
-          type="text"
-          value={searchInput}
-          onChange={handleSearchChange}
-          onKeyDown={handleSearchKeyDown}
-          placeholder="Search products by name… (press Enter)"
-          className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-400"
-        />
-        <button
-          onClick={() => {
-            setPage(1);
-            setSearch(searchInput);
-          }}
-          className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800"
-        >
-          Search
-        </button>
-        <select
-          value={imageCountFilter}
-          onChange={(e) => setImageCountFilter(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white text-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-400"
-        >
-          <option value="">All images</option>
-          <option value="1">1 image</option>
-          <option value="2">2 images</option>
-          <option value="3plus">More than 2 images</option>
-        </select>
-        <select
-          value={licenceFilter}
-          onChange={(e) => setLicenceFilter(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white text-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-400"
-        >
-          <option value="">All licence types</option>
-          {licenceTypes.map((t) => (
-            <option key={t.id} value={String(t.id)}>
-              {t.name}
-              {t.product_count ? ` (${t.product_count})` : ""}
-            </option>
-          ))}
-          <option value="none">Not classified</option>
-        </select>
-        <select
-          value={zoneFilter}
-          onChange={(e) => {
-            const v = e.target.value;
-            setZoneFilter(v);
-            // Picking a zone is a warehouse question, so order by inventory
-            // code — that sorts by zone then serial, i.e. shelf order.
-            if (v && v !== "none") setSortBy("inventory_code");
-          }}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white text-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-400"
-          title="Warehouse zone"
-        >
-          <option value="">All zones</option>
-          {zones.map((z) => (
-            <option key={z.id ?? z.code} value={z.code}>
-              {z.code} — {z.name}
-              {z.product_count ? ` (${z.product_count})` : ""}
-            </option>
-          ))}
-          <option value="none">No zone assigned</option>
-        </select>
-      </div>
-
-      <div className="flex items-center gap-2 mb-4">
-        <select
-          value={formFilter}
-          onChange={(e) => {
-            const v = e.target.value;
-            router.push(v ? `/panel/products?form=${encodeURIComponent(v)}` : "/panel/products");
-          }}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white text-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-400"
-        >
-          <option value="">All product forms</option>
-          {formFilterOptions.map((f) => (
-            <option key={f} value={f}>
-              {f}
-            </option>
-          ))}
-        </select>
-
-        <span className="text-xs text-gray-400">Sort by</span>
-        <select
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value)}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white text-gray-900 focus:outline-none focus:ring-1 focus:ring-gray-400"
-        >
-          <option value="name">Name</option>
-          <option value="product_id">Product ID</option>
-          <option value="price">Price</option>
-          <option value="inventory_code">Inventory Code</option>
-        </select>
-        <button
-          onClick={() => setSortDir((d) => (d === "asc" ? "desc" : "asc"))}
-          title={sortDir === "asc" ? "Ascending — click for descending" : "Descending — click for ascending"}
-          className="px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white text-gray-700 hover:bg-gray-50"
-        >
-          {sortDir === "asc" ? "▲ Asc" : "▼ Desc"}
-        </button>
-      </div>
-
-      {/* Add Product Form */}
-      {showForm && (
-        <form
-          onSubmit={handleSubmit}
-          className="mb-8 p-6 bg-white rounded-xl border border-gray-200 space-y-4 max-w-2xl"
-        >
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Product ID
-            </label>
-            <input
-              type="number"
-              value={form.product_id}
-              onChange={(e) => setForm({ ...form, product_id: e.target.value })}
-              placeholder="Leave blank to auto-assign"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Name *
-            </label>
-            <input
-              type="text"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              required
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Description
-            </label>
-            <textarea
-              value={form.description}
-              onChange={(e) =>
-                setForm({ ...form, description: e.target.value })
-              }
-              rows={3}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Edetailing
-            </label>
-            <textarea
-              value={form.edetailing}
-              onChange={(e) =>
-                setForm({ ...form, edetailing: e.target.value })
-              }
-              rows={4}
-              placeholder="Detailing script / talking points for reps..."
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Price *
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.price}
-                onChange={(e) => setForm({ ...form, price: e.target.value })}
-                required
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
+      <div className={cardCls}>
+        <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-center gap-2">
+          <SearchBox value={q} onChange={(v) => { setQ(v); setPage(1); }} placeholder="Name, product ID, Marg code, inventory code or batch" className="flex-1 min-w-64" />
+          <Popover width="w-80" align="right" button={({ open, toggle }) => (
+            <Btn onClick={toggle} icon={Filter} className={open || filterCount ? "!border-indigo-300 !bg-indigo-50 !text-indigo-800" : ""}>
+              Filters{filterCount > 0 && <span className="ml-0.5 min-w-5 h-5 px-1 rounded-full bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-center">{filterCount}</span>}
+            </Btn>
+          )}>
+            <div className="space-y-3">
+              <Pick label="Category" value={f.category} onChange={(v) => set({ category: v })} options={categories.map((c) => [c, c])} />
+              <Pick label="Product form" value={f.form} onChange={(v) => set({ form: v })} options={forms.map((x) => [x, x])} />
+              <Pick label="Licence type" value={f.licence} onChange={(v) => set({ licence: v })}
+                options={[...licences.map((t) => [String(t.id), t.name]), ["none", "Not classified"]]} />
+              <Pick label="Warehouse zone" value={f.zone} onChange={(v) => { set({ zone: v }); if (v && v !== "none") setSort({ key: "inventory_code", dir: 1 }); }}
+                options={[...zones.map((z) => [z.code, `${z.code} — ${z.name}`]), ["none", "No zone"]]} />
+              {tags.length > 0 && <Pick label="Tag" value={f.tag} onChange={(v) => set({ tag: v })} options={tags.map((t) => [t, t])} />}
+              <Pick label="Missing content" value={f.missing} onChange={(v) => set({ missing: v })} options={CONTENT.map((c) => [c.k, `No ${c.label.toLowerCase()}`])} />
             </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                MOQ
-              </label>
-              <input
-                type="number"
-                min="1"
-                placeholder="1"
-                value={form.moq}
-                onChange={(e) => setForm({ ...form, moq: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-          </div>
-
-          {/* Categories - dropdown tag selector */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Categories
-            </label>
-            <div ref={catRef} className="relative">
-              {/* Selected tags + trigger */}
-              <div
-                onClick={() => setCatDropdownOpen(!catDropdownOpen)}
-                className="w-full min-h-[42px] px-3 py-2 border border-gray-300 rounded-lg text-sm cursor-pointer flex flex-wrap items-center gap-1.5"
-              >
-                {selectedCategories.length === 0 && (
-                  <span className="text-gray-400">Select categories...</span>
-                )}
-                {selectedCategories.map((cat) => (
-                  <span
-                    key={cat}
-                    className="inline-flex items-center gap-1 bg-gray-900 text-white text-xs font-medium px-2.5 py-1 rounded-full"
-                  >
-                    {cat}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleCategory(cat);
-                      }}
-                      className="hover:text-gray-300 text-[10px] leading-none"
-                    >
-                      ✕
-                    </button>
-                  </span>
-                ))}
-              </div>
-
-              {/* Dropdown */}
-              {catDropdownOpen && (
-                <div className="absolute z-10 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg py-1 max-h-48 overflow-y-auto">
-                  {categoryOptions.map((cat) => {
-                    const selected = selectedCategories.includes(cat);
-                    return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => toggleCategory(cat)}
-                        className={`w-full text-left px-3 py-2 text-sm flex items-center justify-between hover:bg-gray-50 ${
-                          selected ? "text-gray-900 font-medium" : "text-gray-600"
-                        }`}
-                      >
-                        {cat}
-                        {selected && (
-                          <span className="text-gray-900 text-xs">✓</span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Tags - dropdown tag selector */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Tags
-            </label>
-            <div ref={tagRef} className="relative">
-              <div
-                onClick={() => setTagDropdownOpen(!tagDropdownOpen)}
-                className="w-full min-h-[42px] px-3 py-2 border border-gray-300 rounded-lg text-sm cursor-pointer flex flex-wrap items-center gap-1.5"
-              >
-                {selectedTags.length === 0 && (
-                  <span className="text-gray-400">Select tags...</span>
-                )}
-                {selectedTags.map((tag) => (
-                  <span
-                    key={tag}
-                    style={{ backgroundColor: tagColor(tag) }}
-                    className="inline-flex items-center gap-1 text-white text-xs font-medium px-2.5 py-1 rounded-full"
-                  >
-                    {tag}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleTag(tag);
-                      }}
-                      className="hover:opacity-70 text-[10px] leading-none"
-                    >
-                      ✕
-                    </button>
-                  </span>
-                ))}
-              </div>
-
-              {tagDropdownOpen && (
-                <div className="absolute z-10 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg py-1 max-h-48 overflow-y-auto">
-                  {tagOptions.map((tag) => {
-                    const selected = selectedTags.includes(tag.name);
-                    return (
-                      <button
-                        key={tag.name}
-                        type="button"
-                        onClick={() => toggleTag(tag.name)}
-                        className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-gray-50 ${
-                          selected ? "text-gray-900 font-medium" : "text-gray-600"
-                        }`}
-                      >
-                        <span
-                          className="w-2.5 h-2.5 rounded-full flex-shrink-0 border border-black/10"
-                          style={{ backgroundColor: tag.color || "#6B7280" }}
-                        />
-                        <span className="flex-1">{tag.name}</span>
-                        {selected && (
-                          <span className="text-gray-900 text-xs">✓</span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Product Images (multiple) */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Product Images
-            </label>
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={handleAddImages}
-              className="w-full text-sm text-gray-600"
-            />
-            {imageFiles.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-2">
-                {imageFiles.map((file, i) => (
-                  <div
-                    key={i}
-                    className="relative group w-20 h-20 rounded-lg overflow-hidden border border-gray-200"
-                  >
-                    <img
-                      src={URL.createObjectURL(file)}
-                      alt={file.name}
-                      className="w-full h-full object-cover"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removeImage(i)}
-                      className="absolute top-0.5 right-0.5 bg-red-500 text-white rounded-full w-5 h-5 text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                    >
-                      x
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* PDF Documents */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              PDF Documents
-            </label>
-            <input
-              type="file"
-              accept=".pdf"
-              onChange={handleAddPdf}
-              className="w-full text-sm text-gray-600"
-            />
-            {pdfFiles.length > 0 && (
-              <div className="mt-2 space-y-1">
-                {pdfFiles.map((pdf, i) => (
-                  <div
-                    key={i}
-                    className="flex items-center justify-between bg-gray-50 px-3 py-1.5 rounded text-sm"
-                  >
-                    <input
-                      type="text"
-                      value={pdf.name}
-                      onChange={(e) => {
-                        const updated = [...pdfFiles];
-                        updated[i].name = e.target.value;
-                        setPdfFiles(updated);
-                      }}
-                      className="bg-transparent border-none text-gray-700 text-sm flex-1 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removePdf(i)}
-                      className="text-red-500 text-xs ml-2"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {error && <p className="text-sm text-red-600">{error}</p>}
-
-          <button
-            type="submit"
-            disabled={submitting}
-            className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 disabled:opacity-50"
-          >
-            {submitting ? "Saving..." : "Save Product"}
-          </button>
-        </form>
-      )}
-
-      {/* Products List */}
-      {products.length === 0 ? (
-        <p className="text-gray-500">No products yet. Add your first product.</p>
-      ) : (
-        <div className="space-y-3">
-          {products.map((p) => (
-            <div
-              key={p.id}
-              className="bg-white rounded-xl border border-gray-200 p-4"
-            >
-              <div className="flex gap-4">
-                {/* Images */}
-                {p.images && p.images.length > 0 ? (
-                  <div className="flex gap-1.5 flex-shrink-0">
-                    {p.images.map((img) => (
-                      <div key={img.id} className="relative group">
-                        <img
-                          src={img.image_url}
-                          alt={p.name}
-                          title={img.visual_aid ? "Visual aid image" : undefined}
-                          className={`w-16 h-16 object-cover rounded-lg border-2 ${
-                            img.visual_aid
-                              ? "border-teal-500 ring-2 ring-teal-200"
-                              : "border-transparent"
-                          } ${img.hidden ? "opacity-40 grayscale" : ""}`}
-                        />
-                        {img.hidden && (
-                          <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                            <span className="bg-gray-900/80 text-white text-[8px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded">
-                              Hidden
-                            </span>
-                          </div>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => handleToggleVisualAid(img.id, !img.visual_aid)}
-                          title={
-                            img.visual_aid
-                              ? "Visual aid image — click to unmark"
-                              : "Mark as visual aid image"
-                          }
-                          className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full text-[9px] font-bold flex items-center justify-center shadow transition-opacity ${
-                            img.visual_aid
-                              ? "bg-teal-500 text-white opacity-100"
-                              : "bg-white/90 text-gray-400 opacity-0 group-hover:opacity-100"
-                          }`}
-                        >
-                          V
-                        </button>
-                        <button
-                          onClick={() => handleDeleteImage(img.id)}
-                          className="absolute top-0.5 right-0.5 bg-red-500 text-white rounded-full w-4 h-4 text-[10px] flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                        >
-                          x
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleToggleHidden(img.id, !img.hidden)}
-                          title={img.hidden ? "Hidden from customers — click to unhide" : "Hide from customers"}
-                          className={`absolute bottom-0.5 left-0.5 w-4 h-4 rounded-full flex items-center justify-center shadow transition-opacity ${
-                            img.hidden
-                              ? "bg-gray-900 text-white opacity-100"
-                              : "bg-white/90 text-gray-400 opacity-0 group-hover:opacity-100"
-                          }`}
-                        >
-                          {img.hidden ? (
-                            <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88" />
-                            </svg>
-                          ) : (
-                            <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" strokeWidth={2.5} viewBox="0 0 24 24">
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
-                              <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-                            </svg>
-                          )}
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <div className="w-16 h-16 bg-gray-100 rounded-lg flex items-center justify-center text-gray-400 text-xs flex-shrink-0">
-                    No img
-                  </div>
-                )}
-
-                {/* Info */}
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-start justify-between">
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <Link href={`/panel/products/${p.id}`} className="font-medium text-gray-900 hover:text-blue-600 hover:underline">{p.name}</Link>
-                        <span className="text-xs text-gray-400 font-mono">#{p.product_id}</span>
-                        {inventoryCodes[p.id] && (
-                          <span
-                            className="text-xs font-mono font-medium text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded"
-                            title="Warehouse inventory code"
-                          >
-                            {inventoryCodes[p.id]}
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-sm text-gray-500 mt-0.5">
-                        ₹{p.price}
-                      </p>
-                      <div className="flex items-center gap-1.5 mt-1.5">
-                        <ContentBadge label="Audio" filled={!!p.audio_key} />
-                        <ContentBadge label="Directions" filled={!!p.direction_for_use} />
-                        <ContentBadge label="Safety" filled={!!p.safety_information} />
-                        <ContentBadge label="E-Detailing" filled={!!p.edetailing} />
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={() => toggleActive(p)}
-                        className={`text-xs px-2 py-1 rounded-full font-medium ${
-                          p.is_active
-                            ? "bg-green-100 text-green-700"
-                            : "bg-red-100 text-red-700"
-                        }`}
-                      >
-                        {p.is_active ? "Active" : "Hidden"}
-                      </button>
-                      <button
-                        onClick={() => handleDelete(p.id)}
-                        className="text-red-600 hover:text-red-700 text-xs font-medium"
-                      >
-                        Delete
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Categories — editable inline, no need to open the product */}
-                  <div
-                    ref={catEditorOpenFor === p.id ? listCatRef : null}
-                    className="relative mt-2"
-                  >
-                    <div
-                      onClick={() =>
-                        setCatEditorOpenFor(catEditorOpenFor === p.id ? null : p.id)
-                      }
-                      className="flex flex-wrap items-center gap-1 cursor-pointer group"
-                    >
-                      {p.categories && p.categories.length > 0 ? (
-                        p.categories.map((cat) => (
-                          <span
-                            key={cat}
-                            className="inline-flex items-center gap-1 pl-2 pr-1 py-0.5 bg-blue-50 text-blue-700 rounded-full text-xs"
-                          >
-                            {cat}
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleProductCategory(p, cat);
-                              }}
-                              className="hover:text-blue-900 text-[10px] leading-none rounded-full w-3.5 h-3.5 flex items-center justify-center hover:bg-blue-100"
-                              title={`Remove ${cat}`}
-                            >
-                              ✕
-                            </button>
-                          </span>
-                        ))
-                      ) : (
-                        <span className="text-xs text-gray-400">No categories</span>
-                      )}
-                      <span className="text-[10px] text-gray-400 group-hover:text-gray-700 ml-1">
-                        {catEditorOpenFor === p.id ? "close" : "edit"}
-                      </span>
-                    </div>
-
-                    {catEditorOpenFor === p.id && (
-                      <div className="absolute z-10 mt-1 w-64 bg-white border border-gray-200 rounded-lg shadow-lg py-1 max-h-56 overflow-y-auto">
-                        {categoryOptions.length === 0 ? (
-                          <p className="px-3 py-2 text-xs text-gray-400">No categories exist yet</p>
-                        ) : (
-                          categoryOptions.map((cat) => {
-                            const selected = (p.categories || []).includes(cat);
-                            return (
-                              <button
-                                key={cat}
-                                type="button"
-                                onClick={() => toggleProductCategory(p, cat)}
-                                className={`w-full text-left px-3 py-2 text-sm flex items-center justify-between hover:bg-gray-50 ${
-                                  selected ? "text-gray-900 font-medium" : "text-gray-600"
-                                }`}
-                              >
-                                {cat}
-                                {selected && <span className="text-gray-900 text-xs">✓</span>}
-                              </button>
-                            );
-                          })
-                        )}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Documents */}
-                  {p.documents && p.documents.length > 0 && (
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {p.documents.map((doc) => (
-                        <div
-                          key={doc.id}
-                          className="flex items-center gap-1.5 bg-gray-50 px-2 py-1 rounded text-xs"
-                        >
-                          <a
-                            href={doc.file_url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-blue-600 hover:underline"
-                          >
-                            {doc.name}
-                          </a>
-                          <button
-                            onClick={() => handleDeleteDoc(doc.id)}
-                            className="text-red-400 hover:text-red-600"
-                          >
-                            x
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          ))}
-        </div>
-      )}
-
-      {/* Pagination */}
-      {total > 0 && (
-        <div className="flex items-center justify-between mt-6 text-sm text-gray-600">
-          <span>
-            {(page - 1) * limit + 1}–{Math.min(page * limit, total)} of {total} products
+          </Popover>
+          <span className="ml-auto text-[13px] text-gray-500 tabular-nums">
+            {rows ? `${shown.length} of ${inTab.length}` : ""}
           </span>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setPage(page - 1)}
-              disabled={page <= 1}
-              className="px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              Previous
-            </button>
-            <span className="text-gray-500">
-              Page {page} of {totalPages}
-            </span>
-            <button
-              onClick={() => setPage(page + 1)}
-              disabled={page >= totalPages}
-              className="px-3 py-1.5 border border-gray-300 rounded-lg hover:bg-gray-50 disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              Next
-            </button>
-          </div>
         </div>
-      )}
+
+        {anyFilter && (
+          <div className="px-4 py-2.5 border-b border-gray-100 flex flex-wrap items-center gap-2 bg-gray-50/60">
+            {card && <Chip onRemove={() => setCard("")}>{CARDS[card].label}</Chip>}
+            {f.category && <Chip onRemove={() => set({ category: "" })}>Category: {f.category}</Chip>}
+            {f.form && <Chip onRemove={() => set({ form: "" })}>Form: {f.form}</Chip>}
+            {f.licence && <Chip onRemove={() => set({ licence: "" })}>Licence: {f.licence === "none" ? "not classified" : licences.find((t) => String(t.id) === f.licence)?.name || f.licence}</Chip>}
+            {f.zone && <Chip onRemove={() => set({ zone: "" })}>Zone: {f.zone === "none" ? "none" : f.zone}</Chip>}
+            {f.tag && <Chip onRemove={() => set({ tag: "" })}>Tag: {f.tag}</Chip>}
+            {f.missing && <Chip onRemove={() => set({ missing: "" })}>No {CONTENT.find((c) => c.k === f.missing)?.label.toLowerCase()}</Chip>}
+            <button type="button" onClick={clearAll} className="text-[13px] font-medium text-gray-600 hover:text-gray-900 ml-1">Clear all</button>
+          </div>
+        )}
+
+        {failed ? (
+          <Empty icon={Package} title="Could not load the products">{failed}</Empty>
+        ) : !rows ? (
+          <Skeleton />
+        ) : shown.length === 0 ? (
+          <Empty icon={Package} title={anyFilter ? "No product matches" : tab === "hidden" ? "No hidden products" : "Nothing here"}>
+            {anyFilter && <button type="button" onClick={clearAll} className="text-indigo-700 font-medium">Clear the search and filters</button>}
+          </Empty>
+        ) : (
+          <div>
+            <table className="w-full text-[14px]">
+              <thead className="bg-gray-50/80 border-b border-gray-200">
+                <tr>
+                  <th className={`${thCls} text-left w-14`} />
+                  <SortTh k="name" sort={sort} onSort={sortBy}>Product</SortTh>
+                  <SortTh k="inventory_code" sort={sort} onSort={sortBy}>Inventory</SortTh>
+                  <SortTh k="price" sort={sort} onSort={sortBy} right>Price / MRP</SortTh>
+                  <SortTh k="expiry" sort={sort} onSort={sortBy}>Current batch</SortTh>
+                  <th className={`${thCls} text-left`}>Licence</th>
+                  <SortTh k="content" sort={sort} onSort={sortBy}>Content</SortTh>
+                  <th className={`${thCls} text-left`}>Status</th>
+                  <th className={`${thCls} w-10`} />
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {pageRows.map((p) => (
+                  <Row key={p.id} p={p} categories={categories} onCategory={toggleCategory} onHide={askHide} onShow={(x) => setActive(x, true)} onDelete={askDelete} />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {rows && shown.length > PER_PAGE && (
+          <div className="px-4 py-3 border-t border-gray-100 flex items-center justify-between text-[13px] text-gray-600">
+            <span className="tabular-nums">{(pg - 1) * PER_PAGE + 1}–{Math.min(pg * PER_PAGE, shown.length)} of {shown.length}</span>
+            <div className="flex items-center gap-2">
+              <Btn size="sm" icon={ChevronLeft} disabled={pg <= 1} onClick={() => setPage(pg - 1)}>Previous</Btn>
+              <span className="tabular-nums">Page {pg} of {pages}</span>
+              <Btn size="sm" disabled={pg >= pages} onClick={() => setPage(pg + 1)}>Next <ChevronRight className="size-4" /></Btn>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {creating && <NewProductDrawer categories={categories} onClose={() => setCreating(false)} />}
+      <ConfirmDialog ask={ask} onClose={() => setAsk(null)} />
+      {toast}
     </>
+  );
+}
+
+function Row({ p, categories, onCategory, onHide, onShow, onDelete }) {
+  const pct = p.mrp ? Math.round((p.price / p.mrp) * 100) : null;
+  const mrpOff = p.batch_mrp != null && p.mrp != null && Math.abs(p.batch_mrp - p.mrp) > 0.5;
+  return (
+    <tr className={`hover:bg-gray-50/70 ${p.is_active ? "" : "bg-gray-50/60"}`}>
+      <td className="pl-4 pr-1 py-2.5">
+        <Link href={`/panel/products/${p.id}`} className="block size-11 rounded-lg overflow-hidden bg-gray-100 ring-1 ring-gray-200">
+          {p.thumb ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={p.thumb} alt="" loading="lazy" className={`size-full object-cover ${p.is_active ? "" : "opacity-50 grayscale"}`} />
+          ) : (
+            <span className="size-full flex items-center justify-center text-gray-400"><ImageOff className="size-4" /></span>
+          )}
+        </Link>
+      </td>
+      <td className="px-4 py-2.5 min-w-72">
+        <Link href={`/panel/products/${p.id}`} className="font-medium text-gray-900 hover:text-indigo-700">{p.name}</Link>
+        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-gray-500">
+          <span className="tabular-nums" title="Product ID">#{p.product_id}</span>
+          {p.product_form && <span>· {p.product_form}</span>}
+          <Popover width="w-72" button={({ toggle }) => (
+            <button type="button" onClick={toggle} title="Change categories"
+              className="inline-flex items-center gap-1 rounded-md px-1 -mx-1 hover:bg-indigo-50 hover:text-indigo-800">
+              <Tag className="size-3" />
+              {p.categories.length ? (
+                <span className="max-w-64 truncate">{p.categories.join(", ")}</span>
+              ) : (
+                <span className="text-amber-700">No category</span>
+              )}
+              <Pencil className="size-3 opacity-50" />
+            </button>
+          )}>
+            <CategoryPicker options={categories} value={p.categories} onToggle={(c) => onCategory(p, c)} />
+          </Popover>
+        </div>
+      </td>
+      <td className="px-4 py-2.5 whitespace-nowrap">
+        {p.inventory_code ? <span className="font-mono text-[13px] text-gray-800">{p.inventory_code}</span> : <span className="text-[13px] text-gray-400">—</span>}
+        {p.marg_code && <div className="text-[12px] text-gray-500 tabular-nums">Marg {p.marg_code}</div>}
+      </td>
+      <td className="px-4 py-2.5 text-right whitespace-nowrap">
+        {p.price != null ? <Money v={p.price} className="text-gray-900 font-medium" /> : "—"}
+        <div className="text-[12px] text-gray-500">
+          {p.mrp != null ? <>MRP <Money v={p.mrp} />{pct != null && <span className="text-gray-400"> · {pct}%</span>}</> : <span className="text-amber-700">no MRP</span>}
+        </div>
+        {mrpOff && <div className="text-[11px] text-amber-700" title="The current batch's MRP differs from the product's">batch MRP <Money v={p.batch_mrp} /></div>}
+      </td>
+      <td className="px-4 py-2.5 whitespace-nowrap"><BatchChip compact batch={p.batch} exp={p.batch_exp} stock={p.stock} /></td>
+      <td className="px-4 py-2.5 whitespace-nowrap text-[13px]">{p.licence || <span className="text-amber-700">Not set</span>}</td>
+      <td className="px-4 py-2.5 whitespace-nowrap"><ContentMeter p={p} /></td>
+      <td className="px-4 py-2.5 whitespace-nowrap">
+        {p.is_active ? (
+          <span className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200 text-[12px] font-medium">
+            <CircleCheck className="size-3" /> Active
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-gray-100 text-gray-600 ring-1 ring-inset ring-gray-200 text-[12px] font-medium">
+            <EyeOff className="size-3" /> Hidden
+          </span>
+        )}
+      </td>
+      <td className="pr-3 py-2.5 text-right">
+        <Popover align="right" width="w-52" button={({ toggle }) => (
+          <button type="button" onClick={toggle} aria-label="More" className="p-1.5 rounded-lg text-gray-400 hover:text-gray-800 hover:bg-gray-100">
+            <MoreHorizontal className="size-4" />
+          </button>
+        )}>
+          {({ close }) => (
+            <div className="-m-1.5 text-[14px]">
+              <Link href={`/panel/products/${p.id}`} className="flex items-center gap-2 px-2.5 py-2 rounded-md hover:bg-gray-50 text-gray-800">
+                <Pencil className="size-4 text-gray-400" /> Open product
+              </Link>
+              {p.is_active ? (
+                <button type="button" onClick={() => { close(); onHide(p); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md hover:bg-gray-50 text-gray-800">
+                  <EyeOff className="size-4 text-gray-400" /> Hide from partners
+                </button>
+              ) : (
+                <button type="button" onClick={() => { close(); onShow(p); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md hover:bg-gray-50 text-gray-800">
+                  <CircleCheck className="size-4 text-gray-400" /> Show in the app
+                </button>
+              )}
+              <button type="button" onClick={() => { close(); onDelete(p); }} className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md hover:bg-red-50 text-red-600">
+                <Trash2 className="size-4" /> Delete…
+              </button>
+            </div>
+          )}
+        </Popover>
+      </td>
+    </tr>
+  );
+}
+
+function SortTh({ k, sort, onSort, right, children }) {
+  const on = sort.key === k;
+  const Icon = on ? (sort.dir > 0 ? ArrowUp : ArrowDown) : ArrowUpDown;
+  return (
+    <th className={`${thCls} ${right ? "text-right" : "text-left"}`}>
+      <button type="button" onClick={() => onSort(k)} className={`inline-flex items-center gap-1 uppercase tracking-wide hover:text-gray-900 ${on ? "text-gray-900" : ""}`}>
+        {children} <Icon className={`size-3 ${on ? "" : "opacity-40"}`} />
+      </button>
+    </th>
+  );
+}
+
+function Pick({ label, value, onChange, options }) {
+  return (
+    <label className="block">
+      <span className="block text-[12px] font-medium text-gray-600 mb-1">{label}</span>
+      <select value={value} onChange={(e) => onChange(e.target.value)}
+        className="h-9 w-full px-2.5 rounded-lg border border-gray-300 bg-white text-[14px] text-gray-900 focus:outline-none focus:ring-4 focus:ring-indigo-100 focus:border-indigo-500">
+        <option value="">Any</option>
+        {options.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+      </select>
+    </label>
+  );
+}
+
+function Skeleton() {
+  return (
+    <div className="divide-y divide-gray-100 animate-pulse">
+      {Array.from({ length: 8 }).map((_, i) => (
+        <div key={i} className="flex items-center gap-4 px-4 py-3">
+          <div className="size-11 rounded-lg bg-gray-100" />
+          <div className="flex-1 space-y-1.5">
+            <div className="h-3.5 w-64 rounded bg-gray-100" />
+            <div className="h-3 w-40 rounded bg-gray-100" />
+          </div>
+          <div className="h-3.5 w-24 rounded bg-gray-100" />
+          <div className="h-3.5 w-24 rounded bg-gray-100" />
+        </div>
+      ))}
+    </div>
   );
 }

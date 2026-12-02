@@ -8,9 +8,9 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  CalendarClock, CalendarDays, Check, ChevronDown, CircleAlert, Clock, Info, Loader2, Search, TriangleAlert, X,
+  CalendarClock, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, Clock, Info, Loader2, Search, TriangleAlert, X,
 } from "lucide-react";
-import { addDays, dueInfo, datePresets, daysBetween, fmtDate, fmtDateLong, rangeLabel, today } from "@/lib/format";
+import { addDays, dueInfo, datePresets, daysBetween, fmtDate, fmtDateLong, fyOf, monthEnd, rangeLabel, today, wholeMonths } from "@/lib/format";
 
 // ---- tokens -------------------------------------------------------------------
 
@@ -220,55 +220,128 @@ export function DateField({ value, onChange, quick = [0, 15, 30, 45, 60], postDa
   );
 }
 
-// One button for a from–to range; opens presets (incl. financial years) and
-// a custom range.
+// One button for a from–to range. The panel has quick picks (this month,
+// last 3 months, financial years…), a financial year of month chips — click
+// one month for that month, a second to stretch it into a range — and exact
+// dates. When the range is whole months, arrows either side step it back or
+// on by its own length (Nov → Oct, or Oct–Dec → Jul–Sep).
+const MONTHS = ["Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec", "Jan", "Feb", "Mar"];
+const ymOf = (fyStartYear, i) => `${i < 9 ? fyStartYear : fyStartYear + 1}-${String(((i + 3) % 12) + 1).padStart(2, "0")}`;
+const shiftYm = (ym, n) => {
+  const t = Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1 + n;
+  return `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`;
+};
+
 export function DateRangeButton({ from, to, onChange, label = "Date" }) {
   const now = today();
   const set = !!(from || to);
+  const span = wholeMonths(from, to);
+  const step = (dir) => {
+    const a = shiftYm(from.slice(0, 7), dir * span), b = shiftYm(to.slice(0, 7), dir * span);
+    onChange(`${a}-01`, monthEnd(`${b}-01`));
+  };
+  const arrow = "h-10 w-8 inline-flex items-center justify-center border border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 disabled:opacity-40";
   return (
-    <Popover
-      width="w-80"
-      button={({ toggle, open }) => (
-        <button type="button" onClick={toggle}
-          className={`h-10 inline-flex items-center gap-2 px-3 rounded-lg border text-[14px] transition-colors ${set ? "border-indigo-300 bg-indigo-50 text-indigo-800" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"} ${open ? "ring-4 ring-indigo-100" : ""}`}>
-          <CalendarDays className="size-4 opacity-70" />
-          <span className="text-gray-500">{label}:</span>
-          <span className="font-medium">{rangeLabel(from, to, now)}</span>
-          <ChevronDown className="size-4 opacity-60" />
+    <span className="inline-flex items-stretch">
+      {span > 0 && (
+        <button type="button" onClick={() => step(-1)} className={`${arrow} rounded-l-lg border-r-0`} aria-label="Earlier" title={`Back ${span === 1 ? "a month" : `${span} months`}`}>
+          <ChevronLeft className="size-4" />
         </button>
       )}
-    >
-      {({ close }) => (
-        <div>
-          <div className="grid grid-cols-2 gap-1 mb-3">
-            {datePresets(now).map((p) => {
-              const on = p.from === from && p.to === to;
-              return (
-                <button key={p.key} type="button" onClick={() => { onChange(p.from, p.to); close(); }}
-                  className={`text-left px-2.5 py-1.5 rounded-md text-[13px] ${on ? "bg-navy-900 text-white" : "text-gray-700 hover:bg-gray-100"}`}>
-                  {p.label}
-                </button>
-              );
-            })}
-          </div>
-          <div className="border-t border-gray-100 pt-3">
-            <div className="text-[12px] font-medium text-gray-500 mb-1.5">Custom range</div>
-            <div className="flex items-center gap-2">
-              <input type="date" value={from || ""} onChange={(e) => onChange(e.target.value, to)} className={`${smallInputCls} flex-1 min-w-0`} />
-              <span className="text-gray-400 text-[13px]">to</span>
-              <input type="date" value={to || ""} onChange={(e) => onChange(from, e.target.value)} className={`${smallInputCls} flex-1 min-w-0`} />
-            </div>
-          </div>
-          {set && (
-            <button type="button" onClick={() => { onChange("", ""); close(); }} className="mt-3 text-[13px] text-gray-500 hover:text-gray-900">
-              Clear dates
-            </button>
-          )}
-        </div>
+      <Popover
+        width="w-[22rem]"
+        button={({ toggle, open }) => (
+          <button type="button" onClick={toggle}
+            className={`h-10 inline-flex items-center gap-2 px-3 border text-[14px] transition-colors ${span ? "" : "rounded-l-lg"} ${span && to.slice(0, 7) < now.slice(0, 7) ? "" : "rounded-r-lg"} ${set ? "border-indigo-300 bg-indigo-50 text-indigo-800" : "border-gray-300 bg-white text-gray-700 hover:bg-gray-50"} ${open ? "ring-4 ring-indigo-100" : ""}`}>
+            <CalendarDays className="size-4 opacity-70" />
+            <span className="text-gray-500">{label}:</span>
+            <span className="font-medium">{rangeLabel(from, to, now)}</span>
+            <ChevronDown className="size-4 opacity-60" />
+          </button>
+        )}
+      >
+        {({ close }) => <RangePanel from={from} to={to} now={now} onChange={onChange} close={close} />}
+      </Popover>
+      {span > 0 && to.slice(0, 7) < now.slice(0, 7) && (
+        <button type="button" onClick={() => step(1)} className={`${arrow} rounded-r-lg border-l-0`} aria-label="Later" title={`On ${span === 1 ? "a month" : `${span} months`}`}>
+          <ChevronRight className="size-4" />
+        </button>
       )}
-    </Popover>
+    </span>
   );
 }
+
+function RangePanel({ from, to, now, onChange, close }) {
+  const [fy, setFy] = useState(() => Number(fyOf(from || now)[0].slice(0, 4)));
+  const [anchor, setAnchor] = useState(""); // first month clicked, waiting for the second
+  const nowYm = now.slice(0, 7);
+  const span = wholeMonths(from, to);
+  const pick = (ym) => {
+    if (!anchor) {
+      setAnchor(ym);
+      onChange(`${ym}-01`, monthEnd(`${ym}-01`));
+      return;
+    }
+    const [a, b] = anchor <= ym ? [anchor, ym] : [ym, anchor];
+    setAnchor("");
+    onChange(`${a}-01`, monthEnd(`${b}-01`));
+    close();
+  };
+  const chip = "h-8 px-2.5 rounded-full text-[13px] font-medium transition-colors";
+  return (
+    <div>
+      <div className="flex flex-wrap gap-1.5">
+        <button type="button" onClick={() => { onChange("", ""); close(); }}
+          className={`${chip} ${!from && !to ? "bg-navy-900 text-white" : "bg-gray-100 text-gray-700 hover:bg-gray-200"}`}>All dates</button>
+        {datePresets(now).filter((p) => p.key !== "7d").map((p) => {
+          const on = p.from === from && p.to === to;
+          return (
+            <button key={p.key} type="button" onClick={() => { onChange(p.from, p.to); close(); }}
+              className={`${chip} ${on ? "bg-navy-900 text-white" : "bg-gray-100 text-gray-700 hover:bg-gray-200"}`}>{p.label}</button>
+          );
+        })}
+      </div>
+
+      <div className="mt-3 pt-3 border-t border-gray-100">
+        <div className="flex items-center justify-between mb-2">
+          <button type="button" onClick={() => setFy(fy - 1)} className="p-1 rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900" aria-label="Previous year"><ChevronLeft className="size-4" /></button>
+          <span className="text-[13px] font-semibold text-gray-800">FY {fy}-{String(fy + 1).slice(2)}</span>
+          <button type="button" onClick={() => setFy(fy + 1)} disabled={`${fy + 1}-04` > nowYm} className="p-1 rounded-md text-gray-500 hover:bg-gray-100 hover:text-gray-900 disabled:opacity-30" aria-label="Next year"><ChevronRight className="size-4" /></button>
+        </div>
+        <div className="grid grid-cols-4 gap-1">
+          {MONTHS.map((m, i) => {
+            const ym = ymOf(fy, i);
+            const future = ym > nowYm;
+            const inRange = from && to && ym >= from.slice(0, 7) && ym <= to.slice(0, 7);
+            const whole = inRange && span > 0;
+            const isAnchor = anchor === ym;
+            return (
+              <button key={ym} type="button" disabled={future} onClick={() => pick(ym)}
+                className={`h-9 rounded-lg text-[13px] font-medium transition-colors disabled:text-gray-300 disabled:cursor-not-allowed ${
+                  isAnchor ? "bg-navy-900 text-white ring-2 ring-gold-400" : whole ? "bg-navy-900 text-white" : inRange ? "bg-indigo-50 text-indigo-800" : "text-gray-700 hover:bg-gray-100"
+                }`}>
+                {m}{(i === 0 || i === 9) && <span className="opacity-60"> {ym.slice(2, 4)}</span>}
+              </button>
+            );
+          })}
+        </div>
+        <p className="text-[12px] text-gray-500 mt-2 h-4">
+          {anchor ? "Now click the last month of the range — or close to keep one month." : "Click a month; click a second one for a range."}
+        </p>
+      </div>
+
+      <details className="mt-3 pt-3 border-t border-gray-100" open={!!(hasRange(from, to) && !span && !datePresets(now).some((p) => p.from === from && p.to === to))}>
+        <summary className="text-[12px] font-medium text-gray-500 cursor-pointer select-none hover:text-gray-800">Exact dates</summary>
+        <div className="flex items-center gap-2 mt-2">
+          <input type="date" value={from || ""} max={to || undefined} onChange={(e) => onChange(e.target.value, to)} className={`${smallInputCls} flex-1 min-w-0`} />
+          <span className="text-gray-400 text-[13px]">to</span>
+          <input type="date" value={to || ""} min={from || undefined} onChange={(e) => onChange(from, e.target.value)} className={`${smallInputCls} flex-1 min-w-0`} />
+        </div>
+      </details>
+    </div>
+  );
+}
+const hasRange = (a, b) => !!(a || b);
 
 // ---- overlays -----------------------------------------------------------------------
 

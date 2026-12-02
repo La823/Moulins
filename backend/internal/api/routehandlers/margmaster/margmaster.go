@@ -30,8 +30,14 @@ func ListProductsHandler(db *pgxpool.Pool) http.HandlerFunc {
 			page = 1
 		}
 		offset := (page - 1) * marginProductsPageSize
+		limit := marginProductsPageSize
+		// ?all=1: the whole master in one go (about a thousand products) for
+		// the redesigned page, which searches and filters in the browser
+		if r.URL.Query().Get("all") == "1" {
+			limit, offset = 5000, 0
+		}
 
-		result, err := models.GetMargProductsWithBatches(r.Context(), db, search, company, catalogStatus, marginProductsPageSize, offset)
+		result, err := models.GetMargProductsWithBatches(r.Context(), db, search, company, catalogStatus, limit, offset)
 		if err != nil {
 			log.Printf("list marg products error: %v", err)
 			http.Error(w, "could not fetch marg products", http.StatusInternalServerError)

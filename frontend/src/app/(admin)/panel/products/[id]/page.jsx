@@ -1,1553 +1,662 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
-import { useParams, useRouter } from "next/navigation";
+// A product (staff). The navy header carries the facts staff check — price
+// against MRP, MOQ, the current Marg batch with its expiry and stock, the
+// licence — and an Active switch that saves at once (hiding asks first).
+// Below, tabs: Overview (name, price, MRP and the batch it follows,
+// categories) · Details (Marg link, HSN / GST, form and inventory code,
+// licence, pack) · Content (what the app shows partners) · Media (images,
+// audio, documents — save as you go) · Specifications · Visibility. Text
+// fields save together from a floating bar that counts unsaved changes
+// (Ctrl+S works too). Backend: GET /products/{id}, PUT /admin/products/{id},
+// plus the batch, licence, inventory-code and media endpoints.
+
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
+import { useParams, useSearchParams } from "next/navigation";
+import {
+  BadgeCheck, BookOpen, Boxes, CircleCheck, EyeOff, FileText, Image as ImageIcon, Link2, Lock, Package, PackageOpen, Pencil, Receipt,
+  RotateCcw, Ruler, Save, ScrollText, Settings2, Shield, Sparkles, Tag, Users,
+} from "lucide-react";
 import { apiFetch } from "@/lib/api";
-import ToastStack, { useToasts } from "@/components/admin/Toast";
+import PageHeader from "@/components/admin/ui/PageHeader";
+import { Btn, Card, Field, Money, Popover, inputCls, useToast } from "@/components/admin/ui/kit";
+import { CONTENT, CategoryPicker, ConfirmDialog, ContentMeter, fmtExp, monthsLeft } from "@/components/admin/products/ui";
+import MediaTab from "@/components/admin/products/MediaTab";
 import { HsnResult, useHsnLookup } from "@/components/admin/HsnLookup";
 import ProductVisibilityPanel from "@/components/admin/ProductVisibilityPanel";
-import ProductThumbnailCard from "@/components/admin/ProductThumbnailCard";
 import ProductSpecsSection from "@/components/admin/ProductSpecsSection";
 import { useBreadcrumbTitle, BackLink } from "@/components/admin/Breadcrumbs";
 
-// Marg's raw "YYYYMMDD" batch expiry, shown as "MM/YYYY". The day is dropped
-// deliberately: a batch expires at the end of its stated month, and Marg
-// stores the first of the month regardless.
-function fmtExp(raw) {
-  const t = (raw || "").trim();
-  if (t.length !== 8) return t || "—";
-  return `${t.slice(4, 6)}/${t.slice(0, 4)}`;
+const TABS = [
+  { k: "overview", label: "Overview", icon: Package },
+  { k: "details", label: "Details", icon: Settings2 },
+  { k: "content", label: "Content", icon: BookOpen },
+  { k: "media", label: "Media", icon: ImageIcon },
+  { k: "specs", label: "Specifications", icon: ScrollText },
+  { k: "visibility", label: "Visibility", icon: Users },
+];
+
+// form fields, and how each is read from the product and sent back
+const TEXT = [
+  "name", "description", "brand_name", "hsn_code", "mrp_unit", "product_form", "consume_type", "pack_size", "pack_form",
+  "key_ingredients", "strength", "product_weight", "key_benefits", "direction_for_use", "safety_information", "edetailing", "marg_code",
+];
+const NUM = ["product_id", "price", "moq", "gst_rate", "mrp", "length_cm", "width_cm", "height_cm"];
+const toForm = (p) => {
+  const f = {};
+  for (const k of TEXT) f[k] = p[k] || "";
+  for (const k of NUM) f[k] = p[k] != null ? String(p[k]) : "";
+  f.categories = p.categories || [];
+  f.tags = p.tags || [];
+  return f;
+};
+const LABELS = {
+  name: "Name", description: "Description", price: "Price", mrp: "MRP", mrp_unit: "MRP unit", moq: "MOQ", product_id: "Product ID",
+  categories: "Categories", tags: "Tags", brand_name: "Brand", hsn_code: "HSN code", gst_rate: "GST rate", product_form: "Product form",
+  consume_type: "Consume type", pack_size: "Pack size", pack_form: "Pack form", key_ingredients: "Ingredients", strength: "Strength",
+  product_weight: "Weight", length_cm: "Length", width_cm: "Width", height_cm: "Height", key_benefits: "Key benefits",
+  direction_for_use: "Directions", safety_information: "Safety", edetailing: "E-detailing", marg_code: "Marg code",
+};
+const same = (a, b) => (Array.isArray(a) ? a.length === b.length && [...a].sort().join("\u0001") === [...b].sort().join("\u0001") : a === b);
+
+export default function ProductPage() {
+  return (
+    <Suspense fallback={null}>
+      <EditProduct />
+    </Suspense>
+  );
 }
 
-export default function EditProduct() {
+function EditProduct() {
   const { id } = useParams();
-  const router = useRouter();
-  const { toasts, pushToast, dismissToast } = useToasts();
-
-  const [loading, setLoading] = useState(true);
+  const params = useSearchParams();
+  const [tab, setTab] = useState(TABS.some((t) => t.k === params.get("tab")) ? params.get("tab") : "overview");
+  const [p, setP] = useState(null); // the product as last loaded
+  const [failed, setFailed] = useState("");
+  const [saved, setSaved] = useState(null); // form as last saved
+  const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
-  const [savingMargCode, setSavingMargCode] = useState(false);
-  const [catDropdownOpen, setCatDropdownOpen] = useState(false);
-  const catRef = useRef(null);
-  const [categoryOptions, setCategoryOptions] = useState([]);
+  const [ask, setAsk] = useState(null);
+  const [toast, say] = useToast();
 
-  useEffect(() => {
-    apiFetch("/products/categories")
-      .then((data) => setCategoryOptions(Array.isArray(data) ? data.map((c) => c.name) : []))
-      .catch(console.error);
-  }, []);
-
-  const [tagDropdownOpen, setTagDropdownOpen] = useState(false);
-  const tagRef = useRef(null);
-  const [tagOptions, setTagOptions] = useState([]);
-  const [selectedTags, setSelectedTags] = useState([]);
-
-  useEffect(() => {
-    apiFetch("/products/tags")
-      .then((data) => setTagOptions(Array.isArray(data) ? data : []))
-      .catch(console.error);
-  }, []);
-
-  const toggleTag = (tag) => {
-    setSelectedTags((prev) =>
-      prev.includes(tag) ? prev.filter((t) => t !== tag) : [...prev, tag]
-    );
-  };
-
-  const tagColor = (name) => tagOptions.find((t) => t.name === name)?.color || "#6B7280";
-
-  const [unitOptions, setUnitOptions] = useState([]);
-
-  useEffect(() => {
-    apiFetch("/products/units")
-      .then((data) => setUnitOptions(Array.isArray(data) ? data.map((u) => u.name) : []))
-      .catch(console.error);
-  }, []);
-
-  const [formOptions, setFormOptions] = useState([]);
-
-  // Regulatory licence classification (Drug / Food / Cosmetic). Saved on its
-  // own endpoint rather than through the main product form, so changing it
-  // is one click and doesn't require submitting every other field.
-  const [licenceTypes, setLicenceTypes] = useState([]);
-
-  // HSN lookup for the code typed into the form — verifies the code is real
-  // and shows what it actually covers, without leaving the page.
-  const hsn = useHsnLookup();
-  const [licenceTypeId, setLicenceTypeId] = useState("");
-  const [foodType, setFoodType] = useState("");
-  const [savingLicence, setSavingLicence] = useState(false);
-  const [licenceMsg, setLicenceMsg] = useState("");
-
-  useEffect(() => {
-    apiFetch("/admin/product-licence-types")
-      .then((data) => setLicenceTypes(Array.isArray(data) ? data : []))
-      .catch(() => {});
-  }, []);
-
-  // True when the selected licence type is the Food one — veg/non-veg only
-  // applies there. Resolved by name rather than a hardcoded id, since the
-  // licence types table is admin-editable.
-  const isFood = licenceTypes.some(
-    (t) => String(t.id) === String(licenceTypeId) && t.name.toLowerCase() === "food",
-  );
-
-  const saveLicence = async (typeId, food) => {
-    setSavingLicence(true);
-    setLicenceMsg("");
-    try {
-      await apiFetch(`/admin/products/${id}/licence-type`, {
-        method: "PUT",
-        body: JSON.stringify({
-          licence_type_id: typeId === "" ? null : Number(typeId),
-          food_type: food === "" ? null : food,
-        }),
-      });
-      setLicenceMsg("Saved");
-      setTimeout(() => setLicenceMsg(""), 2500);
-    } catch (err) {
-      setLicenceMsg(err.message || "Could not save");
-    } finally {
-      setSavingLicence(false);
-    }
-  };
-
-  const handleLicenceChange = async (value) => {
-    setLicenceTypeId(value);
-    // Moving away from Food clears veg/non-veg — it would otherwise linger
-    // on a product it no longer applies to.
-    const nowFood = licenceTypes.some(
-      (t) => String(t.id) === String(value) && t.name.toLowerCase() === "food",
-    );
-    const nextFood = nowFood ? foodType : "";
-    setFoodType(nextFood);
-    await saveLicence(value, nextFood);
-  };
-
-  const handleFoodTypeChange = async (value) => {
-    setFoodType(value);
-    await saveLicence(licenceTypeId, value);
-  };
-
-  useEffect(() => {
-    apiFetch("/products/forms")
-      .then((data) => setFormOptions(Array.isArray(data) ? data : []))
-      .catch(console.error);
-  }, []);
-
-  // Warehouse inventory code (e.g. "T-14") — assigned automatically from the
-  // product's form, shown read-only here. Fetched separately rather than as
-  // part of the main product payload so it stays purely additive.
-  const [inventoryInfo, setInventoryInfo] = useState(null);
-  const [inventoryInfoError, setInventoryInfoError] = useState("");
-
-  const fetchInventoryInfo = () => {
-    if (!id) return;
-    apiFetch(`/admin/products/${id}/inventory-code`)
-      .then((data) => setInventoryInfo(data))
-      .catch((err) => setInventoryInfoError(err.message));
-  };
-
-  useEffect(fetchInventoryInfo, [id]);
-
-  // Form state
-  // Marg batches for this product, FEFO-ordered (earliest expiry first), used
-  // by the MRP picker. Empty for products not linked to Marg.
   const [batches, setBatches] = useState([]);
-  // The batch the MRP follows. Marked in the database, one per product, and
-  // moved on to the next FEFO batch by the Marg sync when it sells out.
-  const currentBatch = batches.find((b) => b.is_current) || null;
-  const [settingBatch, setSettingBatch] = useState(null);
-
-  const loadBatches = () =>
-    apiFetch(`/admin/products/${id}/batches`)
-      .then((d) => setBatches(Array.isArray(d?.batches) ? d.batches : []))
-      .catch(() => setBatches([]));
-
-  const makeCurrent = async (b) => {
-    setSettingBatch(b.id);
-    try {
-      await apiFetch(`/admin/products/${id}/batches/${b.id}/current`, { method: "PUT" });
-      // The endpoint copies the batch MRP into products.mrp; mirror it in the
-      // form so a later Save does not write the old figure back over it.
-      if (b.mrp != null) setForm((f) => ({ ...f, mrp: String(b.mrp) }));
-      await loadBatches();
-    } catch (err) {
-      alert(err.message || "Could not set the current batch");
-    } finally {
-      setSettingBatch(null);
-    }
-  };
-
-  // The product form as last saved — the specification fields follow it,
-  // and bumping specsKey reloads them after a save changes it.
-  const [savedProductForm, setSavedProductForm] = useState("");
+  const [inv, setInv] = useState(null);
+  const [licences, setLicences] = useState([]);
+  const [categories, setCategories] = useState([]);
+  const [tagOptions, setTagOptions] = useState([]);
+  const [units, setUnits] = useState([]);
+  const [forms, setForms] = useState([]);
   const [specsKey, setSpecsKey] = useState(0);
-  const [form, setForm] = useState({
-    product_id: "",
-    name: "",
-    description: "",
-    price: "",
-    moq: "",
-    is_active: true,
-    brand_name: "",
-    hsn_code: "",
-    gst_rate: "",
-    mrp: "",
-    mrp_unit: "",
-    product_form: "",
-    consume_type: "",
-    pack_size: "",
-    pack_form: "",
-    key_ingredients: "",
-    strength: "",
-    product_weight: "",
-    length_cm: "",
-    width_cm: "",
-    height_cm: "",
-    key_benefits: "",
-    direction_for_use: "",
-    safety_information: "",
-    edetailing: "",
-    marg_code: "",
-  });
-  const [selectedCategories, setSelectedCategories] = useState([]);
-  const [images, setImages] = useState([]);
-  // card thumbnail: a small copy of the first image (see ProductThumbnailCard)
-  const [thumb, setThumb] = useState({ url: "", source: "" });
-  const firstImageKey = images.find((img) => !img.hidden)?.image_key || "";
-  const [documents, setDocuments] = useState([]);
-  const [newImageFiles, setNewImageFiles] = useState([]);
-  const [newPdfFiles, setNewPdfFiles] = useState([]);
-  const [audioUrl, setAudioUrl] = useState(null);
-  const [newAudioFile, setNewAudioFile] = useState(null);
-  const [newAudioPreviewUrl, setNewAudioPreviewUrl] = useState(null);
-  const [removeAudio, setRemoveAudio] = useState(false);
-  const [recording, setRecording] = useState(false);
-  const [recordSeconds, setRecordSeconds] = useState(0);
-  const [recordError, setRecordError] = useState("");
-  const mediaRecorderRef = useRef(null);
-  const recordedChunksRef = useRef([]);
-  const recordTimerRef = useRef(null);
 
-  // Fetch product data
+  const load = useCallback(
+    () =>
+      apiFetch(`/products/${id}`).then((x) => {
+        setP(x);
+        return x;
+      }),
+    [id],
+  );
+  const loadBatches = useCallback(() => apiFetch(`/admin/products/${id}/batches`).then((d) => setBatches(d?.batches || [])).catch(() => setBatches([])), [id]);
+  const loadInv = useCallback(() => apiFetch(`/admin/products/${id}/inventory-code`).then(setInv).catch(() => setInv(null)), [id]);
+
   useEffect(() => {
-    loadBatches();
-
-    apiFetch(`/products/${id}`)
-      .then((p) => {
-        setSavedProductForm(p.product_form || "");
-        setForm({
-          product_id: p.product_id != null ? String(p.product_id) : "",
-          name: p.name || "",
-          description: p.description || "",
-          price: p.price != null ? String(p.price) : "",
-          moq: p.moq != null ? String(p.moq) : "",
-          is_active: p.is_active ?? true,
-          brand_name: p.brand_name || "",
-          hsn_code: p.hsn_code || "",
-          gst_rate: p.gst_rate != null ? String(p.gst_rate) : "",
-          mrp: p.mrp != null ? String(p.mrp) : "",
-          mrp_unit: p.mrp_unit || "",
-          product_form: p.product_form || "",
-          consume_type: p.consume_type || "",
-          pack_size: p.pack_size || "",
-          pack_form: p.pack_form || "",
-          key_ingredients: p.key_ingredients || "",
-          strength: p.strength || "",
-          product_weight: p.product_weight || "",
-          length_cm: p.length_cm != null ? String(p.length_cm) : "",
-          width_cm: p.width_cm != null ? String(p.width_cm) : "",
-          height_cm: p.height_cm != null ? String(p.height_cm) : "",
-          key_benefits: p.key_benefits || "",
-          direction_for_use: p.direction_for_use || "",
-          safety_information: p.safety_information || "",
-          edetailing: p.edetailing || "",
-          marg_code: p.marg_code || "",
-        });
-        setLicenceTypeId(p.licence_type_id != null ? String(p.licence_type_id) : "");
-        setFoodType(p.food_type || "");
-        setSelectedCategories(p.categories || []);
-        setSelectedTags(p.tags || []);
-        setImages(p.images || []);
-        setThumb({ url: p.thumb_url || "", source: p.thumb_source_key || "" });
-        setDocuments(p.documents || []);
-        setAudioUrl(p.audio_url || null);
+    load()
+      .then((x) => {
+        const f = toForm(x);
+        setSaved(f);
+        setForm(f);
       })
-      .catch(() => setError("Could not load product"))
-      .finally(() => setLoading(false));
-  }, [id]);
+      .catch((e) => setFailed(e.message || "Could not load the product"));
+    loadBatches();
+    loadInv();
+    apiFetch("/admin/product-licence-types").then((d) => setLicences(Array.isArray(d) ? d : [])).catch(() => {});
+    apiFetch("/products/categories").then((d) => setCategories((d || []).map((c) => c.name))).catch(() => {});
+    apiFetch("/products/tags").then((d) => setTagOptions(Array.isArray(d) ? d : [])).catch(() => {});
+    apiFetch("/products/units").then((d) => setUnits((d || []).map((u) => u.name))).catch(() => {});
+    apiFetch("/products/forms").then((d) => setForms(Array.isArray(d) ? d : [])).catch(() => {});
+  }, [load, loadBatches, loadInv]);
 
-  // Close category/tag dropdowns on outside click
   useEffect(() => {
-    const handleClickOutside = (e) => {
-      if (catRef.current && !catRef.current.contains(e.target)) {
-        setCatDropdownOpen(false);
-      }
-      if (tagRef.current && !tagRef.current.contains(e.target)) {
-        setTagDropdownOpen(false);
-      }
+    if (params.get("new")) say("Product created. Add its MRP, licence and content here.");
+  }, [params, say]);
+
+  useEffect(() => {
+    const qs = new URLSearchParams(window.location.search);
+    qs.delete("new");
+    if (tab === "overview") qs.delete("tab");
+    else qs.set("tab", tab);
+    const s = qs.toString();
+    window.history.replaceState(null, "", s ? `?${s}` : window.location.pathname);
+  }, [tab]);
+
+  useBreadcrumbTitle(form?.name || "");
+
+  const changed = useMemo(() => (form && saved ? Object.keys(form).filter((k) => !same(form[k], saved[k])) : []), [form, saved]);
+  const dirty = changed.length > 0;
+
+  // leaving with unsaved changes asks first
+  useEffect(() => {
+    if (!dirty) return;
+    const h = (e) => {
+      e.preventDefault();
+      e.returnValue = "";
     };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
+    window.addEventListener("beforeunload", h);
+    return () => window.removeEventListener("beforeunload", h);
+  }, [dirty]);
 
-  useEffect(() => {
-    return () => clearInterval(recordTimerRef.current);
-  }, []);
-
-  const toggleCategory = (cat) => {
-    setSelectedCategories((prev) =>
-      prev.includes(cat) ? prev.filter((c) => c !== cat) : [...prev, cat]
-    );
-  };
-
-  const uploadFileToS3 = async (file, urlEndpoint) => {
-    const { upload_url, key } = await apiFetch(urlEndpoint, {
-      method: "POST",
-      body: JSON.stringify({ filename: file.name }),
-    });
-    await fetch(upload_url, {
-      method: "PUT",
-      body: file,
-      headers: { "Content-Type": file.type },
-    });
-    return key;
-  };
-
-  // Save product details
-  const handleSave = async (e) => {
-    e.preventDefault();
-    setError("");
-    setSuccess("");
+  const save = useCallback(async () => {
+    if (!form || saving || !changed.length) return;
+    if (!form.name.trim()) return say("The product needs a name.", true);
+    if (form.price === "" || isNaN(parseFloat(form.price))) return say("The product needs a price.", true);
     setSaving(true);
-
     try {
-      const body = {
-        product_id: form.product_id ? parseInt(form.product_id) : null,
-        name: form.name,
-        description: form.description,
-        price: parseFloat(form.price) || 0,
-        categories: selectedCategories,
-        tags: selectedTags,
-        moq: form.moq ? parseInt(form.moq) : null,
-        is_active: form.is_active,
-        brand_name: form.brand_name || null,
-        hsn_code: form.hsn_code || null,
-        gst_rate: form.gst_rate ? parseFloat(form.gst_rate) : null,
-        mrp: form.mrp ? parseFloat(form.mrp) : null,
-        mrp_unit: form.mrp_unit || null,
-        product_form: form.product_form || null,
-        consume_type: form.consume_type || null,
-        pack_size: form.pack_size || null,
-        pack_form: form.pack_form || null,
-        key_ingredients: form.key_ingredients || null,
-        strength: form.strength || null,
-        product_weight: form.product_weight || null,
-        length_cm: form.length_cm ? parseFloat(form.length_cm) : null,
-        width_cm: form.width_cm ? parseFloat(form.width_cm) : null,
-        height_cm: form.height_cm ? parseFloat(form.height_cm) : null,
-        key_benefits: form.key_benefits || null,
-        direction_for_use: form.direction_for_use || null,
-        safety_information: form.safety_information || null,
-        edetailing: form.edetailing || null,
-        marg_code: form.marg_code.trim() || null,
-      };
-
-      await apiFetch(`/admin/products/${id}`, {
-        method: "PUT",
-        body: JSON.stringify(body),
-      });
-
-      // Upload new images
-      for (let i = 0; i < newImageFiles.length; i++) {
-        const imageKey = await uploadFileToS3(
-          newImageFiles[i],
-          "/admin/products/upload-url"
-        );
-        await apiFetch(`/admin/products/${id}/images`, {
-          method: "POST",
-          body: JSON.stringify({
-            image_key: imageKey,
-            sort_order: images.length + i,
-          }),
-        });
+      const body = {};
+      for (const k of TEXT) body[k] = form[k].trim() || null;
+      body.name = form.name.trim();
+      body.description = form.description; // was always sent as text
+      body.product_id = form.product_id ? parseInt(form.product_id) : null;
+      body.price = parseFloat(form.price) || 0;
+      body.moq = form.moq ? parseInt(form.moq) : null;
+      for (const k of ["gst_rate", "mrp", "length_cm", "width_cm", "height_cm"]) body[k] = form[k] ? parseFloat(form[k]) : null;
+      body.categories = form.categories;
+      body.tags = form.tags;
+      body.is_active = p.is_active;
+      await apiFetch(`/admin/products/${id}`, { method: "PUT", body: JSON.stringify(body) });
+      const x = await load();
+      const f = toForm(x);
+      setSaved(f);
+      setForm(f);
+      if (changed.includes("product_form")) {
+        setSpecsKey((k) => k + 1);
+        loadInv();
       }
-
-      // Upload new PDFs
-      for (const pdf of newPdfFiles) {
-        const fileKey = await uploadFileToS3(
-          pdf.file,
-          "/admin/products/document-upload-url"
-        );
-        await apiFetch(`/admin/products/${id}/documents`, {
-          method: "POST",
-          body: JSON.stringify({ name: pdf.name, file_key: fileKey }),
-        });
-      }
-
-      // Upload/replace audio, or clear it
-      if (newAudioFile) {
-        const audioKey = await uploadFileToS3(newAudioFile, "/admin/products/document-upload-url");
-        await apiFetch(`/admin/products/${id}/audio`, {
-          method: "PUT",
-          body: JSON.stringify({ file_key: audioKey }),
-        });
-      } else if (removeAudio) {
-        await apiFetch(`/admin/products/${id}/audio`, {
-          method: "PUT",
-          body: JSON.stringify({ file_key: "" }),
-        });
-      }
-
-      // Refresh product data
-      const updated = await apiFetch(`/products/${id}`);
-      setImages(updated.images || []);
-      setSavedProductForm(updated.product_form || "");
-      setSpecsKey((k) => k + 1);
-      setThumb({ url: updated.thumb_url || "", source: updated.thumb_source_key || "" });
-      // a product's first thumbnail is made in the background after its first
-      // image is added — pick it up a moment later
-      if (!updated.thumb_url && (updated.images || []).length) {
-        setTimeout(() => {
-          apiFetch(`/products/${id}`)
-            .then((p) => setThumb({ url: p.thumb_url || "", source: p.thumb_source_key || "" }))
-            .catch(() => {});
-        }, 4000);
-      }
-      setDocuments(updated.documents || []);
-      setAudioUrl(updated.audio_url || null);
-      setNewImageFiles([]);
-      setNewPdfFiles([]);
-      setNewAudioFile(null);
-      setNewAudioPreviewUrl(null);
-      setRemoveAudio(false);
-      fetchInventoryInfo();
-      setSuccess("Product saved successfully");
-      setTimeout(() => setSuccess(""), 3000);
-    } catch (err) {
-      setError(err.message);
+      if (changed.includes("marg_code")) loadBatches();
+      say(`Saved ${changed.map((k) => LABELS[k] || k).join(", ")}.`);
+    } catch (e) {
+      say(e.message || "Could not save", true);
     } finally {
       setSaving(false);
     }
-  };
+  }, [form, saving, changed, p, id, load, loadInv, loadBatches, say]);
 
-  // Saves just the Marg Base Code field, independent of the full-form save
-  // above — lets an admin link/relink a product to Marg without touching
-  // (or re-submitting) everything else on the page.
-  const handleSaveMargCode = async () => {
-    setSavingMargCode(true);
+  useEffect(() => {
+    const h = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        save();
+      }
+    };
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, [save]);
+
+  const setActive = async (on) => {
     try {
-      await apiFetch(`/admin/products/${id}`, {
-        method: "PUT",
-        body: JSON.stringify({ marg_code: form.marg_code.trim() || null }),
-      });
-      pushToast("success", "Marg base code saved");
-    } catch (err) {
-      pushToast("error", err.message || "Could not save Marg base code");
-    } finally {
-      setSavingMargCode(false);
+      await apiFetch(`/admin/products/${id}`, { method: "PUT", body: JSON.stringify({ is_active: on }) });
+      setP((x) => ({ ...x, is_active: on }));
+      say(on ? "Showing in the app again." : "Hidden from partners.", false, on ? null : { label: "Undo", run: () => setActive(true) });
+    } catch (e) {
+      say(e.message || "Could not change it", true);
     }
   };
 
-  const startRecording = async () => {
-    setRecordError("");
+  const makeCurrent = async (b) => {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
-      recordedChunksRef.current = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) recordedChunksRef.current.push(e.data);
-      };
-      recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        const blob = new Blob(recordedChunksRef.current, { type: recorder.mimeType || "audio/webm" });
-        const ext = (recorder.mimeType || "audio/webm").includes("ogg") ? "ogg" : "webm";
-        const file = new File([blob], `recording-${Date.now()}.${ext}`, { type: blob.type });
-        setNewAudioFile(file);
-        setNewAudioPreviewUrl(URL.createObjectURL(blob));
-        setRemoveAudio(false);
-      };
-      recorder.start();
-      mediaRecorderRef.current = recorder;
-      setRecording(true);
-      setRecordSeconds(0);
-      recordTimerRef.current = setInterval(() => setRecordSeconds((s) => s + 1), 1000);
-    } catch (err) {
-      setRecordError("Could not access microphone");
+      await apiFetch(`/admin/products/${id}/batches/${b.id}/current`, { method: "PUT" });
+      // the endpoint copies the batch MRP into the product
+      if (b.mrp != null) {
+        setForm((f) => ({ ...f, mrp: String(b.mrp) }));
+        setSaved((f) => ({ ...f, mrp: String(b.mrp) }));
+        setP((x) => ({ ...x, mrp: b.mrp }));
+      }
+      await loadBatches();
+      say(`${b.curbatch} is now the current batch${b.mrp != null ? ` — MRP ₹${b.mrp}` : ""}.`);
+    } catch (e) {
+      say(e.message || "Could not set the current batch", true);
     }
   };
 
-  const stopRecording = () => {
-    mediaRecorderRef.current?.stop();
-    mediaRecorderRef.current = null;
-    clearInterval(recordTimerRef.current);
-    setRecording(false);
-  };
+  if (failed) return <p className="text-gray-600">{failed}</p>;
+  if (!p || !form) return <PageSkeleton />;
 
-  const handleDeleteImage = async (imgId) => {
-    try {
-      await apiFetch(`/admin/products/images/${imgId}`, { method: "DELETE" });
-      setImages(images.filter((img) => img.id !== imgId));
-    } catch (err) {
-      alert(err.message);
-    }
+  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const current = batches.find((b) => b.is_current) || null;
+  const stock = batches.reduce((s, b) => s + Number(b.stock || 0), 0);
+  const licence = licences.find((t) => t.id === p.licence_type_id);
+  const price = parseFloat(form.price), mrp = parseFloat(form.mrp);
+  const pct = price && mrp ? Math.round((price / mrp) * 100) : null;
+  const contentOf = {
+    images: (p.images || []).some((i) => !i.hidden), description: !!form.description.trim(), benefits: !!form.key_benefits.trim(),
+    ingredients: !!form.key_ingredients.trim(), directions: !!form.direction_for_use.trim(), safety: !!form.safety_information.trim(),
+    edetailing: !!form.edetailing.trim(), audio: !!p.audio_url,
   };
-
-  const handleToggleVisualAid = async (imgId, visualAid) => {
-    setImages(images.map((img) => (img.id === imgId ? { ...img, visual_aid: visualAid } : img)));
-    try {
-      await apiFetch(`/admin/products/images/${imgId}/visual-aid`, {
-        method: "PATCH",
-        body: JSON.stringify({ visual_aid: visualAid }),
-      });
-    } catch (err) {
-      setImages(images.map((img) => (img.id === imgId ? { ...img, visual_aid: !visualAid } : img)));
-      alert(err.message);
-    }
-  };
-
-  const handleToggleHidden = async (imgId, hidden) => {
-    setImages(images.map((img) => (img.id === imgId ? { ...img, hidden } : img)));
-    try {
-      await apiFetch(`/admin/products/images/${imgId}/hidden`, {
-        method: "PATCH",
-        body: JSON.stringify({ hidden }),
-      });
-    } catch (err) {
-      setImages(images.map((img) => (img.id === imgId ? { ...img, hidden: !hidden } : img)));
-      alert(err.message);
-    }
-  };
-
-  const handleDeleteDoc = async (docId) => {
-    try {
-      await apiFetch(`/admin/products/documents/${docId}`, {
-        method: "DELETE",
-      });
-      setDocuments(documents.filter((d) => d.id !== docId));
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  const handleAddImages = (e) => {
-    const files = Array.from(e.target.files);
-    if (files.length === 0) return;
-    setNewImageFiles([...newImageFiles, ...files]);
-    e.target.value = "";
-  };
-
-  const removeNewImage = (index) => {
-    setNewImageFiles(newImageFiles.filter((_, i) => i !== index));
-  };
-
-  const handleAddPdf = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const displayName = file.name.replace(/\.pdf$/i, "");
-    setNewPdfFiles([...newPdfFiles, { file, name: displayName }]);
-    e.target.value = "";
-  };
-
-  const removeNewPdf = (index) => {
-    setNewPdfFiles(newPdfFiles.filter((_, i) => i !== index));
-  };
-
-  useBreadcrumbTitle(form.name);
-  if (loading) return <p className="text-gray-500">Loading product...</p>;
+  const ctx = { id, p, form, setForm, set, say, confirm: setAsk };
 
   return (
-    <>
-      {/* Header */}
-      <div className="flex items-center justify-between mb-6">
-        <div className="flex items-center gap-3">
-          <BackLink fallback="/panel/products" fallbackLabel="Products" className="inline-flex items-center gap-1 text-gray-400 hover:text-gray-600 text-sm" />
-          <h2 className="text-lg font-semibold text-gray-800">Edit Product</h2>
-          <span
-            className={`text-xs font-mono px-2 py-1 rounded-md ${
-              inventoryInfoError ? "bg-red-50 text-red-600" : "bg-gray-100 text-gray-600"
-            }`}
-            title={
-              inventoryInfoError ||
-              "Warehouse inventory code — assigned automatically from the Product Form field below, permanent once set"
-            }
-          >
-            {inventoryInfoError
-              ? "Inventory code unavailable"
-              : inventoryInfo?.inventory_code || "No inventory code yet"}
+    <div className={dirty ? "pb-24" : ""}>
+      <PageHeader
+        icon={Package}
+        above={<BackLink fallback="/panel/products" fallbackLabel="Products" className="inline-flex items-center gap-1 text-[13px] text-white/60 hover:text-white" />}
+        title={p.name}
+        subtitle={
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span className="tabular-nums">#{p.product_id}</span>
+            {inv?.inventory_code && <span className="font-mono">· {inv.inventory_code}</span>}
+            {p.marg_code ? (
+              <span className="inline-flex items-center gap-1">· <Link2 className="size-3" /> Marg {p.marg_code}</span>
+            ) : (
+              <span className="text-gold-300">· not linked to Marg</span>
+            )}
+            {p.product_form && <span>· {p.product_form}</span>}
+          </span>
+        }
+        actions={<ActiveSwitch on={p.is_active} onChange={(on) => (on ? setActive(true) : setAsk({ title: `Hide ${p.name}?`, body: "Partners stop seeing it in the app and can't order it. You can show it again any time.", confirm: "Hide product", run: () => setActive(false) }))} />}
+        tabs={TABS.map((t) => ({ ...t, count: t.k === "media" ? (p.images || []).length : undefined }))}
+        active={tab}
+        onTab={setTab}
+        aside={<span className="hidden md:inline-flex items-center gap-2 text-[12px] text-white/60">Content <ContentMeterOnDark p={{ content: contentOf }} /></span>}
+      />
+
+      {/* facts strip */}
+      <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-5 -mt-2">
+        <Fact label="Price" icon={Receipt}>{form.price ? <Money v={price} className="font-semibold text-gray-900" /> : "—"}{pct != null && <span className="text-[12px] text-gray-500"> · {pct}% of MRP</span>}</Fact>
+        <Fact label="MRP" icon={Tag}>{form.mrp ? <Money v={mrp} className="font-semibold text-gray-900" /> : <span className="text-amber-700">Not set</span>}{form.mrp_unit && <span className="text-[12px] text-gray-500"> / {form.mrp_unit}</span>}</Fact>
+        <Fact label="MOQ" icon={Boxes}><span className="font-semibold text-gray-900 tabular-nums">{form.moq || 1}</span></Fact>
+        <Fact label="Current batch" icon={PackageOpen}>
+          {current ? (
+            <span className="text-gray-900">
+              <span className="font-mono font-medium">{current.curbatch}</span>
+              {current.exp && <span className={`text-[13px] ${monthsLeft(expIso(current.exp)) < 6 ? "text-red-600" : "text-gray-500"}`}> · exp {fmtExp(expIso(current.exp))}</span>}
+            </span>
+          ) : batches.length ? <span className="text-amber-700">None marked</span> : <span className="text-gray-400">No Marg batch</span>}
+        </Fact>
+        <Fact label="Marg stock" icon={Boxes}>{batches.length ? <span className="font-semibold text-gray-900 tabular-nums">{Math.round(stock).toLocaleString("en-IN")}</span> : "—"}{batches.length > 1 && <span className="text-[12px] text-gray-500"> · {batches.length} batches</span>}</Fact>
+        <Fact label="Licence" icon={BadgeCheck}>{licence ? <span className="font-semibold text-gray-900">{licence.name}</span> : <button type="button" onClick={() => setTab("details")} className="text-amber-700 font-medium hover:underline">Not set</button>}</Fact>
+      </div>
+
+      {tab === "overview" && <Overview {...ctx} categories={categories} tagOptions={tagOptions} units={units} batches={batches} current={current} makeCurrent={makeCurrent} contentOf={contentOf} goTab={setTab} />}
+      {tab === "details" && <Details {...ctx} forms={forms} inv={inv} licences={licences} onPatch={(lt) => setP((x) => ({ ...x, ...lt }))} reloadBatches={loadBatches} />}
+      {tab === "content" && <ContentTab {...ctx} contentOf={contentOf} goTab={setTab} />}
+      {tab === "media" && <MediaTab id={id} p={p} onReload={load} say={say} confirm={setAsk} />}
+      {tab === "specs" && (
+        <div className="max-w-4xl">
+          <ProductSpecsSection key={specsKey} productId={id} formChanged={(form.product_form || "") !== (saved.product_form || "")} />
+        </div>
+      )}
+      {tab === "visibility" && (
+        <div className="max-w-4xl">
+          <ProductVisibilityPanel productId={id} />
+        </div>
+      )}
+
+      {dirty && (
+        <div className="fixed bottom-5 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,760px)] rounded-2xl bg-navy-900 text-white shadow-2xl shadow-navy-950/30 ring-1 ring-white/10 px-4 py-3 flex items-center gap-3">
+          <Pencil className="size-4 text-gold-300 shrink-0" />
+          <span className="text-[14px] min-w-0">
+            <span className="font-semibold">{changed.length} unsaved change{changed.length === 1 ? "" : "s"}</span>
+            <span className="text-white/60 truncate hidden sm:inline"> · {changed.map((k) => LABELS[k] || k).join(", ")}</span>
+          </span>
+          <span className="ml-auto flex items-center gap-2 shrink-0">
+            <button type="button" onClick={() => setForm(saved)} disabled={saving}
+              className="h-9 px-3 rounded-lg text-[14px] font-medium text-white/80 hover:text-white hover:bg-white/10 inline-flex items-center gap-1.5">
+              <RotateCcw className="size-4" /> Discard
+            </button>
+            <button type="button" onClick={save} disabled={saving}
+              className="h-9 px-4 rounded-lg text-[14px] font-semibold bg-gold-400 text-navy-950 hover:bg-gold-300 inline-flex items-center gap-1.5 disabled:opacity-60">
+              <Save className="size-4" /> {saving ? "Saving…" : "Save"}
+              <kbd className="hidden sm:inline text-[11px] font-medium opacity-60 ml-1">Ctrl S</kbd>
+            </button>
           </span>
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() =>
-              setForm({ ...form, is_active: !form.is_active })
-            }
-            className={`text-xs px-3 py-1.5 rounded-full font-medium ${
-              form.is_active
-                ? "bg-green-100 text-green-700"
-                : "bg-red-100 text-red-700"
-            }`}
-          >
-            {form.is_active ? "Active" : "Hidden"}
-          </button>
-        </div>
-      </div>
-
-      {error && (
-        <p className="text-sm text-red-600 mb-4 bg-red-50 px-3 py-2 rounded-lg">
-          {error}
-        </p>
       )}
-      {success && (
-        <p className="text-sm text-green-600 mb-4 bg-green-50 px-3 py-2 rounded-lg">
-          {success}
-        </p>
-      )}
+      <ConfirmDialog ask={ask} onClose={() => setAsk(null)} />
+      {toast}
+    </div>
+  );
+}
 
-      <form onSubmit={handleSave} className="space-y-6 max-w-3xl">
-        {/* Basic Info */}
-        <section className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">
-            Basic Info
-          </h3>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Product ID
-            </label>
-            <input
-              type="number"
-              value={form.product_id}
-              onChange={(e) => setForm({ ...form, product_id: e.target.value })}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Name
-            </label>
-            <input
-              type="text"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value })}
-              required
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Description
-            </label>
-            <textarea
-              value={form.description}
-              onChange={(e) =>
-                setForm({ ...form, description: e.target.value })
-              }
-              rows={3}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-          <div className="grid grid-cols-4 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Selling Price
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.price}
-                onChange={(e) => setForm({ ...form, price: e.target.value })}
-                required
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                MRP
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.mrp}
-                onChange={(e) => setForm({ ...form, mrp: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-              {/* The product's batches, earliest expiry first. The current
-                  one is what the MRP follows; when it sells out the Marg sync
-                  moves the flag to the next batch with stock and the MRP goes
-                  with it. Choosing one here does the same by hand. The MRP
-                  field above stays editable either way. */}
-              {batches.length > 0 && (
-                <div className="mt-2">
-                  <label className="block text-[11px] font-medium text-gray-500 mb-1">
-                    Current batch — MRP follows it
-                  </label>
-                  <select
-                    value={currentBatch?.id || ""}
-                    disabled={settingBatch !== null}
-                    onChange={(e) => {
-                      const b = batches.find((x) => x.id === e.target.value);
-                      if (b && !b.is_current) makeCurrent(b);
-                    }}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs bg-white text-gray-900 disabled:opacity-50"
-                  >
-                    {!currentBatch && <option value="">No current batch</option>}
-                    {batches.map((b) => {
-                      const stock = Number(b.stock ?? 0);
-                      return (
-                        // A batch with no stock cannot be current — the next
-                        // sync would move the flag straight off it.
-                        <option key={b.id} value={b.id} disabled={stock <= 0 && !b.is_current}>
-                          {b.curbatch || "(no code)"} · {fmtExp(b.exp)} · ₹{b.mrp ?? "—"} · stock {stock}
-                          {stock <= 0 ? " (no stock)" : ""}
-                        </option>
-                      );
-                    })}
-                  </select>
-                  {settingBatch !== null && (
-                    <p className="text-[11px] text-gray-400 mt-1">Updating…</p>
-                  )}
-                  {currentBatch?.mrp != null && String(currentBatch.mrp) !== String(form.mrp) && (
-                    <p className="text-[11px] text-amber-700 mt-1">
-                      Current batch MRP is ₹{currentBatch.mrp} — differs from the MRP above.
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                MRP Unit
-              </label>
-              <select
-                value={form.mrp_unit}
-                onChange={(e) => setForm({ ...form, mrp_unit: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              >
-                <option value="">Select unit</option>
-                {unitOptions.map((u) => (
-                  <option key={u} value={u}>
-                    {u}
-                  </option>
-                ))}
+// Marg's raw YYYYMMDD expiry → YYYY-MM-DD
+const expIso = (raw) => {
+  const t = (raw || "").trim();
+  return t.length === 8 ? `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6, 8)}` : null;
+};
+
+// ---- tabs --------------------------------------------------------------------------
+
+function Overview({ form, setForm, set, categories, tagOptions, units, batches, current, makeCurrent, contentOf, goTab }) {
+  const toggle = (k, v) => setForm((f) => ({ ...f, [k]: f[k].includes(v) ? f[k].filter((x) => x !== v) : [...f[k], v] }));
+  const tagColor = (n) => tagOptions.find((t) => t.name === n)?.color || "#6B7280";
+  return (
+    <div className="grid lg:grid-cols-[1fr_340px] gap-5 items-start">
+      <div className="space-y-5">
+        <Card title="Name and price" icon={Receipt}>
+          <Field label="Name"><input value={form.name} onChange={set("name")} className={inputCls} /></Field>
+          <Field label="Description" hint="Shown under the name in the app."><textarea value={form.description} onChange={set("description")} rows={3} className={`${inputCls} h-auto py-2`} /></Field>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <Field label="Selling price (₹)" className="mb-0"><input type="number" step="0.01" value={form.price} onChange={set("price")} className={inputCls} /></Field>
+            <Field label="MRP (₹)" className="mb-0"><input type="number" step="0.01" value={form.mrp} onChange={set("mrp")} className={inputCls} /></Field>
+            <Field label="MRP per" className="mb-0">
+              <select value={form.mrp_unit} onChange={set("mrp_unit")} className={inputCls}>
+                <option value="">—</option>
+                {form.mrp_unit && !units.includes(form.mrp_unit) && <option value={form.mrp_unit}>{form.mrp_unit}</option>}
+                {units.map((u) => <option key={u} value={u}>{u}</option>)}
               </select>
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                MOQ
-              </label>
-              <input
-                type="number"
-                min="1"
-                placeholder="1"
-                value={form.moq}
-                onChange={(e) => setForm({ ...form, moq: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
+            </Field>
+            <Field label="MOQ" className="mb-0"><input type="number" min="1" placeholder="1" value={form.moq} onChange={set("moq")} className={inputCls} /></Field>
           </div>
+        </Card>
 
-          {/* Categories */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Categories
-            </label>
-            <div ref={catRef} className="relative">
-              <div
-                onClick={() => setCatDropdownOpen(!catDropdownOpen)}
-                className="w-full min-h-[42px] px-3 py-2 border border-gray-300 rounded-lg text-sm cursor-pointer flex flex-wrap items-center gap-1.5"
-              >
-                {selectedCategories.length === 0 && (
-                  <span className="text-gray-400">Select categories...</span>
-                )}
-                {selectedCategories.map((cat) => (
-                  <span
-                    key={cat}
-                    className="inline-flex items-center gap-1 bg-gray-900 text-white text-xs font-medium px-2.5 py-1 rounded-full"
-                  >
-                    {cat}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleCategory(cat);
-                      }}
-                      className="hover:text-gray-300 text-[10px] leading-none"
-                    >
-                      x
-                    </button>
-                  </span>
-                ))}
-              </div>
-              {catDropdownOpen && (
-                <div className="absolute z-10 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg py-1 max-h-48 overflow-y-auto">
-                  {categoryOptions.map((cat) => {
-                    const selected = selectedCategories.includes(cat);
+        <Card title="Marg batches" icon={PackageOpen} info="The current batch is the one the MRP follows. When it sells out, the Marg sync moves on to the next batch with stock (earliest expiry first) and the MRP goes with it. Picking one here does the same by hand.">
+          {batches.length === 0 ? (
+            <p className="text-[14px] text-gray-500">No batches — link the product to Marg under Details first.</p>
+          ) : (
+            <div className="rounded-lg border border-gray-200 overflow-hidden">
+              <table className="w-full text-[14px]">
+                <thead className="bg-gray-50 text-[12px] font-semibold uppercase tracking-wide text-gray-500">
+                  <tr><th className="text-left px-3 py-2">Batch</th><th className="text-left px-3 py-2">Expiry</th><th className="text-right px-3 py-2">MRP</th><th className="text-right px-3 py-2">Stock</th><th className="px-3 py-2" /></tr>
+                </thead>
+                <tbody className="divide-y divide-gray-100">
+                  {batches.map((b) => {
+                    const st = Number(b.stock || 0);
+                    const m = monthsLeft(expIso(b.exp));
+                    const mrpOff = b.is_current && b.mrp != null && form.mrp && Math.abs(Number(b.mrp) - parseFloat(form.mrp)) > 0.5;
                     return (
-                      <button
-                        key={cat}
-                        type="button"
-                        onClick={() => toggleCategory(cat)}
-                        className={`w-full text-left px-3 py-2 text-sm flex items-center justify-between hover:bg-gray-50 ${
-                          selected
-                            ? "text-gray-900 font-medium"
-                            : "text-gray-600"
-                        }`}
-                      >
-                        {cat}
-                        {selected && (
-                          <span className="text-gray-900 text-xs">
-                            &#10003;
-                          </span>
-                        )}
-                      </button>
+                      <tr key={b.id} className={b.is_current ? "bg-emerald-50/50" : st <= 0 ? "text-gray-400" : ""}>
+                        <td className="px-3 py-2 font-mono">{b.curbatch || "—"}</td>
+                        <td className={`px-3 py-2 tabular-nums ${m != null && m < 6 ? "text-red-600" : m != null && m < 9 ? "text-amber-700" : ""}`}>{fmtExp(expIso(b.exp)) || "—"}</td>
+                        <td className="px-3 py-2 text-right">{b.mrp != null ? <Money v={b.mrp} /> : "—"}{mrpOff && <div className="text-[11px] text-amber-700">MRP above differs</div>}</td>
+                        <td className="px-3 py-2 text-right tabular-nums">{Math.round(st).toLocaleString("en-IN")}</td>
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          {b.is_current ? (
+                            <span className="inline-flex items-center gap-1 text-[12px] font-medium text-emerald-700"><CircleCheck className="size-3.5" /> Current</span>
+                          ) : st > 0 ? (
+                            <Btn size="sm" onClick={() => makeCurrent(b)}>Make current</Btn>
+                          ) : (
+                            <span className="text-[12px]">no stock</span>
+                          )}
+                        </td>
+                      </tr>
                     );
                   })}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Tags */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Tags
-            </label>
-            <div ref={tagRef} className="relative">
-              <div
-                onClick={() => setTagDropdownOpen(!tagDropdownOpen)}
-                className="w-full min-h-[42px] px-3 py-2 border border-gray-300 rounded-lg text-sm cursor-pointer flex flex-wrap items-center gap-1.5"
-              >
-                {selectedTags.length === 0 && (
-                  <span className="text-gray-400">Select tags...</span>
-                )}
-                {selectedTags.map((tag) => (
-                  <span
-                    key={tag}
-                    style={{ backgroundColor: tagColor(tag) }}
-                    className="inline-flex items-center gap-1 text-white text-xs font-medium px-2.5 py-1 rounded-full"
-                  >
-                    {tag}
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleTag(tag);
-                      }}
-                      className="hover:opacity-70 text-[10px] leading-none"
-                    >
-                      x
-                    </button>
-                  </span>
-                ))}
-              </div>
-              {tagDropdownOpen && (
-                <div className="absolute z-10 mt-1 w-full bg-white border border-gray-200 rounded-lg shadow-lg py-1 max-h-48 overflow-y-auto">
-                  {tagOptions.map((tag) => {
-                    const selected = selectedTags.includes(tag.name);
-                    return (
-                      <button
-                        key={tag.name}
-                        type="button"
-                        onClick={() => toggleTag(tag.name)}
-                        className={`w-full text-left px-3 py-2 text-sm flex items-center gap-2 hover:bg-gray-50 ${
-                          selected
-                            ? "text-gray-900 font-medium"
-                            : "text-gray-600"
-                        }`}
-                      >
-                        <span
-                          className="w-2.5 h-2.5 rounded-full flex-shrink-0 border border-black/10"
-                          style={{ backgroundColor: tag.color || "#6B7280" }}
-                        />
-                        <span className="flex-1">{tag.name}</span>
-                        {selected && (
-                          <span className="text-gray-900 text-xs">
-                            &#10003;
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          </div>
-        </section>
-
-        {/* Product Details */}
-        <section className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">
-            Product Details
-          </h3>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Marg Base Code
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={form.marg_code}
-                onChange={(e) => setForm({ ...form, marg_code: e.target.value })}
-                placeholder="e.g. 1002126 — links this product to its Marg ERP record"
-                className="flex-1 px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 font-mono"
-              />
-              <button
-                type="button"
-                onClick={handleSaveMargCode}
-                disabled={savingMargCode}
-                className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 disabled:opacity-50 whitespace-nowrap"
-              >
-                {savingMargCode ? "Saving..." : "Save"}
-              </button>
-            </div>
-            <p className="text-[11px] text-gray-400 mt-1">
-              Find the base code on the <a href="/panel/marg-products" className="underline hover:text-gray-600">Marg Products</a> page.
-            </p>
-          </div>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Brand Name
-              </label>
-              <input
-                type="text"
-                value={form.brand_name}
-                onChange={(e) =>
-                  setForm({ ...form, brand_name: e.target.value })
-                }
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                HSN Code
-              </label>
-              <div className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={form.hsn_code}
-                  onChange={(e) => {
-                    setForm({ ...form, hsn_code: e.target.value });
-                    hsn.reset();
-                  }}
-                  onKeyDown={(e) => {
-                    // Enter looks the code up rather than submitting the whole
-                    // product form, which is what a bare Enter would do here.
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      hsn.lookup(form.hsn_code);
-                    }
-                  }}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-                />
-                <button
-                  type="button"
-                  onClick={() => hsn.lookup(form.hsn_code)}
-                  disabled={hsn.loading || !form.hsn_code?.trim()}
-                  title="Look this HSN code up in the master"
-                  className="px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-700 hover:bg-gray-50 disabled:opacity-50 whitespace-nowrap"
-                >
-                  {hsn.loading ? "…" : "Search"}
-                </button>
-              </div>
-              {hsn.error && (
-                <p className="text-xs text-red-600 mt-1">{hsn.error}</p>
-              )}
-              {hsn.result && (
-                <div className="mt-2">
-                  <HsnResult result={hsn.result} compact />
-                </div>
-              )}
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                GST Rate
-              </label>
-              <input
-                type="number"
-                step="0.0001"
-                value={form.gst_rate}
-                onChange={(e) =>
-                  setForm({ ...form, gst_rate: e.target.value })
-                }
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Product Form
-              </label>
-              <p className="text-[11px] text-gray-400 mb-1">
-                The dosage/pack form of this product (Tablet, Syrup, Injection, etc.) — used to filter and
-                group products by type across the catalog and warehouse.
-              </p>
-              <select
-                value={form.product_form}
-                onChange={(e) =>
-                  setForm({ ...form, product_form: e.target.value })
-                }
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              >
-                <option value="">Select form</option>
-                {form.product_form && !formOptions.includes(form.product_form) && (
-                  <option value={form.product_form}>{form.product_form} (current)</option>
-                )}
-                {formOptions.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
-              {inventoryInfo?.inventory_code && (
-                <div className="mt-2 flex items-center gap-2 px-3 py-2 bg-blue-50 border border-blue-100 rounded-lg">
-                  <span className="text-sm text-gray-600">Warehouse inventory code:</span>
-                  <span className="font-mono font-semibold text-base text-blue-800">
-                    {inventoryInfo.inventory_code}
-                  </span>
-                  <span className="text-xs text-gray-400">(assigned automatically, permanent once set)</span>
-                </div>
-              )}
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Licence Type
-              </label>
-              <p className="text-[11px] text-gray-400 mb-1">
-                The regulatory licence this product is sold under. Manage the
-                list under Licence Types in the panel.
-              </p>
-              <div className="flex items-center gap-2">
-                <select
-                  value={licenceTypeId}
-                  onChange={(e) => handleLicenceChange(e.target.value)}
-                  disabled={savingLicence}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 disabled:opacity-60"
-                >
-                  <option value="">Not classified</option>
-                  {licenceTypes.map((t) => (
-                    <option key={t.id} value={String(t.id)}>
-                      {t.name}
-                    </option>
-                  ))}
-                </select>
-                {licenceMsg && (
-                  <span
-                    className={`text-xs whitespace-nowrap ${
-                      licenceMsg === "Saved" ? "text-green-600" : "text-red-600"
-                    }`}
-                  >
-                    {licenceMsg}
-                  </span>
-                )}
-              </div>
-
-              {isFood && (
-                <div className="mt-3">
-                  <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Veg / Non-Veg
-                  </label>
-                  <p className="text-[11px] text-gray-400 mb-1">
-                    Required on food products — the FSSAI green or brown mark.
-                  </p>
-                  <select
-                    value={foodType}
-                    onChange={(e) => handleFoodTypeChange(e.target.value)}
-                    disabled={savingLicence}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 disabled:opacity-60"
-                  >
-                    <option value="">Not set</option>
-                    <option value="Veg">Veg</option>
-                    <option value="Non-Veg">Non-Veg</option>
-                  </select>
-                  {!foodType && (
-                    <p className="text-[11px] text-amber-600 mt-1">
-                      Not set — food products should be marked Veg or Non-Veg.
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Consume Type
-              </label>
-              <input
-                type="text"
-                value={form.consume_type}
-                onChange={(e) =>
-                  setForm({ ...form, consume_type: e.target.value })
-                }
-                placeholder="Oral, Topical..."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Pack Size
-              </label>
-              <input
-                type="text"
-                value={form.pack_size}
-                onChange={(e) =>
-                  setForm({ ...form, pack_size: e.target.value })
-                }
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Pack Form
-              </label>
-              <input
-                type="text"
-                value={form.pack_form}
-                onChange={(e) =>
-                  setForm({ ...form, pack_form: e.target.value })
-                }
-                placeholder="Bottle, Strip, Tube..."
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Product Weight
-              </label>
-              <input
-                type="text"
-                value={form.product_weight}
-                onChange={(e) =>
-                  setForm({ ...form, product_weight: e.target.value })
-                }
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Length (cm)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.length_cm}
-                onChange={(e) =>
-                  setForm({ ...form, length_cm: e.target.value })
-                }
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Width (cm)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.width_cm}
-                onChange={(e) =>
-                  setForm({ ...form, width_cm: e.target.value })
-                }
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Height (cm)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                value={form.height_cm}
-                onChange={(e) =>
-                  setForm({ ...form, height_cm: e.target.value })
-                }
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-          </div>
-        </section>
-
-        {/* Default product specifications, for this product's form */}
-        <ProductSpecsSection
-          key={specsKey}
-          productId={id}
-          formChanged={(form.product_form || "") !== savedProductForm}
-        />
-
-        {/* Ingredients & Usage */}
-        <section className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">
-            Ingredients & Usage
-          </h3>
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Key Ingredients
-              </label>
-              <textarea
-                value={form.key_ingredients}
-                onChange={(e) =>
-                  setForm({ ...form, key_ingredients: e.target.value })
-                }
-                rows={2}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">
-                Strength
-              </label>
-              <textarea
-                value={form.strength}
-                onChange={(e) =>
-                  setForm({ ...form, strength: e.target.value })
-                }
-                rows={2}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-              />
-            </div>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Key Benefits
-            </label>
-            <textarea
-              value={form.key_benefits}
-              onChange={(e) =>
-                setForm({ ...form, key_benefits: e.target.value })
-              }
-              rows={2}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Direction for Use
-            </label>
-            <textarea
-              value={form.direction_for_use}
-              onChange={(e) =>
-                setForm({ ...form, direction_for_use: e.target.value })
-              }
-              rows={2}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Safety Information
-            </label>
-            <textarea
-              value={form.safety_information}
-              onChange={(e) =>
-                setForm({ ...form, safety_information: e.target.value })
-              }
-              rows={2}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Edetailing
-            </label>
-            <textarea
-              value={form.edetailing}
-              onChange={(e) =>
-                setForm({ ...form, edetailing: e.target.value })
-              }
-              rows={4}
-              placeholder="Detailing script / talking points for reps..."
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-        </section>
-
-        {/* Images */}
-        <section className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">
-            Images
-          </h3>
-          <ProductThumbnailCard
-            productId={id}
-            thumbUrl={thumb.url}
-            sourceKey={thumb.source}
-            firstImageKey={firstImageKey}
-            onChange={setThumb}
-          />
-          {images.length > 0 && (
-            <div className="flex flex-wrap gap-3">
-              {images.map((img) => (
-                <div key={img.id} className="relative group">
-                  <img
-                    src={img.image_url}
-                    alt="Product"
-                    className={`w-24 h-24 object-cover rounded-lg border-2 transition-colors ${
-                      img.visual_aid
-                        ? "border-teal-500 ring-2 ring-teal-200"
-                        : "border-gray-200"
-                    } ${img.hidden ? "opacity-40 grayscale" : ""}`}
-                  />
-                  {img.hidden && (
-                    <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-                      <span className="bg-gray-900/80 text-white text-[9px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded">
-                        Hidden
-                      </span>
-                    </div>
-                  )}
-                  {img.visual_aid && (
-                    <div
-                      title="Visual aid — recommended for partner slideshow presentations"
-                      className="absolute top-1 left-1 w-5 h-5 rounded-full bg-teal-500 text-white flex items-center justify-center text-[10px] font-bold shadow"
-                    >
-                      V
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteImage(img.id)}
-                    className="absolute top-1 right-1 bg-red-500 text-white rounded-full w-5 h-5 text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                  >
-                    x
-                  </button>
-                  <label
-                    title="Recommended for partner slideshow presentations"
-                    className={`absolute bottom-1 left-1 flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] cursor-pointer ${
-                      img.visual_aid ? "bg-teal-500 text-white" : "bg-white/90 text-gray-600"
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={!!img.visual_aid}
-                      onChange={(e) => handleToggleVisualAid(img.id, e.target.checked)}
-                      className="w-3 h-3"
-                    />
-                    Visual aid
-                  </label>
-                  <label
-                    title="Hide this image from customer-facing pages"
-                    className={`absolute bottom-1 right-1 flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] cursor-pointer ${
-                      img.hidden ? "bg-gray-900 text-white" : "bg-white/90 text-gray-600 opacity-0 group-hover:opacity-100"
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={!!img.hidden}
-                      onChange={(e) => handleToggleHidden(img.id, e.target.checked)}
-                      className="w-3 h-3"
-                    />
-                    Hide
-                  </label>
-                </div>
-              ))}
+                </tbody>
+              </table>
             </div>
           )}
-          <div>
-            <label className="block text-sm text-gray-600 mb-1">
-              Add new images
-            </label>
-            <input
-              type="file"
-              accept="image/*"
-              multiple
-              onChange={handleAddImages}
-              className="text-sm text-gray-600"
-            />
-            {newImageFiles.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-2">
-                {newImageFiles.map((file, i) => (
-                  <div
-                    key={i}
-                    className="relative group w-20 h-20 rounded-lg overflow-hidden border border-gray-200"
-                  >
-                    <img
-                      src={URL.createObjectURL(file)}
-                      alt={file.name}
-                      className="w-full h-full object-cover"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removeNewImage(i)}
-                      className="absolute top-0.5 right-0.5 bg-red-500 text-white rounded-full w-5 h-5 text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"
-                    >
-                      x
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Documents */}
-        <section className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">
-            Documents
-          </h3>
-          {documents.length > 0 && (
-            <div className="space-y-2">
-              {documents.map((doc) => (
-                <div
-                  key={doc.id}
-                  className="flex items-center justify-between bg-gray-50 px-3 py-2 rounded-lg text-sm"
-                >
-                  <a
-                    href={doc.file_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-blue-600 hover:underline"
-                  >
-                    {doc.name}
-                  </a>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteDoc(doc.id)}
-                    className="text-red-500 text-xs hover:text-red-700"
-                  >
-                    Remove
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-          <div>
-            <label className="block text-sm text-gray-600 mb-1">
-              Add new PDF
-            </label>
-            <input
-              type="file"
-              accept=".pdf"
-              onChange={handleAddPdf}
-              className="text-sm text-gray-600"
-            />
-            {newPdfFiles.length > 0 && (
-              <div className="mt-2 space-y-1">
-                {newPdfFiles.map((pdf, i) => (
-                  <div
-                    key={i}
-                    className="flex items-center justify-between bg-gray-50 px-3 py-1.5 rounded text-sm"
-                  >
-                    <input
-                      type="text"
-                      value={pdf.name}
-                      onChange={(e) => {
-                        const updated = [...newPdfFiles];
-                        updated[i].name = e.target.value;
-                        setNewPdfFiles(updated);
-                      }}
-                      className="bg-transparent border-none text-gray-700 text-sm flex-1 focus:outline-none"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => removeNewPdf(i)}
-                      className="text-red-500 text-xs ml-2"
-                    >
-                      Remove
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-
-        {/* Audio */}
-        <section className="bg-white rounded-xl border border-gray-200 p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-gray-500 uppercase tracking-wide">
-            Audio
-          </h3>
-          {audioUrl && !removeAudio && !newAudioFile && (
-            <div className="flex items-center justify-between bg-gray-50 px-3 py-2 rounded-lg gap-3">
-              <audio controls src={audioUrl} className="flex-1 h-9" />
-              <button
-                type="button"
-                onClick={() => setRemoveAudio(true)}
-                className="text-red-500 text-xs hover:text-red-700 flex-shrink-0"
-              >
-                Remove
-              </button>
-            </div>
-          )}
-          {removeAudio && (
-            <p className="text-xs text-gray-500">Audio will be removed when you save.</p>
-          )}
-
-          {newAudioPreviewUrl && (
-            <div className="bg-gray-50 px-3 py-2 rounded-lg">
-              <audio controls src={newAudioPreviewUrl} className="w-full h-9" />
-              <div className="flex items-center justify-between mt-1">
-                <p className="text-xs text-gray-400">Not saved yet — click Save Changes to upload</p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNewAudioFile(null);
-                    setNewAudioPreviewUrl(null);
-                  }}
-                  className="text-red-500 text-xs hover:text-red-700 flex-shrink-0"
-                >
-                  Discard
-                </button>
-              </div>
-            </div>
-          )}
-
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={recording ? stopRecording : startRecording}
-              className={`flex items-center gap-2 px-4 py-2 rounded-lg text-sm font-medium ${
-                recording ? "bg-red-600 text-white" : "bg-gray-900 text-white hover:bg-gray-800"
-              }`}
-            >
-              <span className={`w-2 h-2 rounded-full ${recording ? "bg-white animate-pulse" : "bg-red-500"}`} />
-              {recording ? `Stop (${String(Math.floor(recordSeconds / 60)).padStart(2, "0")}:${String(recordSeconds % 60).padStart(2, "0")})` : "Record audio"}
-            </button>
-            <span className="text-xs text-gray-400">or</span>
-            <label className="text-sm text-blue-600 hover:underline cursor-pointer">
-              {audioUrl ? "Replace with a file" : "Upload a file"}
-              <input
-                type="file"
-                accept="audio/*"
-                onChange={(e) => {
-                  if (e.target.files?.[0]) {
-                    setNewAudioFile(e.target.files[0]);
-                    setNewAudioPreviewUrl(URL.createObjectURL(e.target.files[0]));
-                    setRemoveAudio(false);
-                  }
-                }}
-                className="hidden"
-              />
-            </label>
-          </div>
-          {recordError && <p className="text-xs text-red-600">{recordError}</p>}
-        </section>
-
-        {/* Save button */}
-        <div className="flex items-center gap-3">
-          <button
-            type="submit"
-            disabled={saving}
-            className="px-5 py-2.5 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 disabled:opacity-50"
-          >
-            {saving ? "Saving..." : "Save Changes"}
-          </button>
-          <Link
-            href="/panel/products"
-            className="px-5 py-2.5 text-gray-600 text-sm hover:text-gray-900"
-          >
-            Cancel
-          </Link>
-        </div>
-      </form>
-
-      {/* saves on its own, separately from the form above */}
-      <div className="max-w-3xl mt-6">
-        <ProductVisibilityPanel productId={id} />
+        </Card>
       </div>
-      <ToastStack toasts={toasts} onDismiss={dismissToast} />
-    </>
+
+      <div className="space-y-5">
+        <Card title="Categories" icon={Tag}>
+          <div className="flex flex-wrap gap-1.5 mb-2">
+            {form.categories.length === 0 && <span className="text-[13px] text-amber-700">No category — partners can&apos;t find it by browsing.</span>}
+            {form.categories.map((c) => (
+              <span key={c} className="inline-flex items-center gap-1 h-7 pl-2.5 pr-1 rounded-full bg-indigo-50 text-indigo-800 ring-1 ring-inset ring-indigo-200 text-[13px]">
+                {c}
+                <button type="button" onClick={() => toggle("categories", c)} className="p-0.5 rounded-full hover:bg-indigo-100" aria-label={`Remove ${c}`}>×</button>
+              </span>
+            ))}
+          </div>
+          <Popover width="w-72" button={({ toggle: t }) => <Btn size="sm" icon={Pencil} onClick={t}>Change</Btn>}>
+            <CategoryPicker options={categories} value={form.categories} onToggle={(c) => toggle("categories", c)} />
+          </Popover>
+        </Card>
+        {tagOptions.length > 0 && (
+          <Card title="Tags" icon={Sparkles} info="Small labels on the product card in the app, such as BestSeller.">
+            <div className="flex flex-wrap gap-1.5">
+              {tagOptions.map((t) => {
+                const on = form.tags.includes(t.name);
+                return (
+                  <button key={t.name} type="button" onClick={() => toggle("tags", t.name)}
+                    style={on ? { backgroundColor: tagColor(t.name), borderColor: tagColor(t.name) } : undefined}
+                    className={`h-7 px-2.5 rounded-full border text-[13px] font-medium ${on ? "text-white" : "border-gray-300 text-gray-600 hover:border-gray-400"}`}>
+                    {t.name}
+                  </button>
+                );
+              })}
+            </div>
+          </Card>
+        )}
+        <Card title="Content" icon={BookOpen} actions={<ContentMeter p={{ content: contentOf }} />}>
+          <ul className="space-y-1.5">
+            {CONTENT.map((c) => (
+              <li key={c.k}>
+                <button type="button" onClick={() => goTab(c.k === "images" || c.k === "audio" ? "media" : c.k === "description" ? "overview" : "content")}
+                  className="w-full flex items-center gap-2 text-left text-[14px] rounded-md px-1 -mx-1 py-0.5 hover:bg-gray-50">
+                  <c.icon className={`size-4 ${contentOf[c.k] ? "text-emerald-600" : "text-gray-300"}`} />
+                  <span className={contentOf[c.k] ? "text-gray-800" : "text-gray-500"}>{c.label}</span>
+                  {!contentOf[c.k] && <span className="ml-auto text-[12px] text-amber-700">Add</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+function Details({ id, p, form, set, setForm, say, forms, inv, licences, onPatch, reloadBatches }) {
+  const hsn = useHsnLookup();
+  const [unlockId, setUnlockId] = useState(false);
+  const [margBusy, setMargBusy] = useState(false);
+  const [licBusy, setLicBusy] = useState(false);
+  const isFood = (lid) => licences.some((t) => t.id === lid && t.name.toLowerCase() === "food");
+
+  const saveLicence = async (lid, food) => {
+    setLicBusy(true);
+    try {
+      await apiFetch(`/admin/products/${id}/licence-type`, { method: "PUT", body: JSON.stringify({ licence_type_id: lid, food_type: food || null }) });
+      onPatch({ licence_type_id: lid, food_type: food || null });
+      say("Licence saved.");
+    } catch (e) {
+      say(e.message || "Could not save the licence", true);
+    } finally {
+      setLicBusy(false);
+    }
+  };
+  const saveMarg = async () => {
+    setMargBusy(true);
+    try {
+      const code = form.marg_code.trim() || null;
+      await apiFetch(`/admin/products/${id}`, { method: "PUT", body: JSON.stringify({ marg_code: code }) });
+      onPatch({ marg_code: code });
+      setForm((f) => ({ ...f, marg_code: form.marg_code.trim() }));
+      reloadBatches();
+      say(code ? `Linked to Marg ${code}.` : "Marg link removed.");
+    } catch (e) {
+      say(e.message || "Could not save the Marg code", true);
+    } finally {
+      setMargBusy(false);
+    }
+  };
+
+  return (
+    <div className="grid lg:grid-cols-2 gap-5 items-start">
+      <div className="space-y-5">
+        <Card title="Marg link" icon={Link2} info="The Marg base code ties the product to Marg: its batches, stock and MRP come from there. Find it on the Marg Products page.">
+          <div className="flex gap-2">
+            <input value={form.marg_code} onChange={set("marg_code")} placeholder="e.g. 1002126" className={`${inputCls} font-mono`} />
+            <Btn variant="primary" busy={margBusy} disabled={(form.marg_code.trim() || null) === (p.marg_code || null)} onClick={saveMarg}>Save link</Btn>
+          </div>
+          <p className="text-[12px] text-gray-500 mt-1.5">Saves on its own. <Link href="/panel/marg-products" className="text-indigo-700 hover:underline">Find a code in Marg Products</Link></p>
+        </Card>
+
+        <Card title="Tax" icon={Receipt}>
+          <div className="grid grid-cols-[1fr_140px] gap-3">
+            <Field label="HSN code" className="mb-0">
+              <div className="flex gap-2">
+                <input value={form.hsn_code} onChange={(e) => { set("hsn_code")(e); hsn.reset(); }}
+                  onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); hsn.lookup(form.hsn_code); } }} className={inputCls} />
+                <Btn onClick={() => hsn.lookup(form.hsn_code)} busy={hsn.loading} disabled={!form.hsn_code.trim()}>Check</Btn>
+              </div>
+            </Field>
+            <Field label="GST %" className="mb-0"><input type="number" step="0.0001" value={form.gst_rate} onChange={set("gst_rate")} className={inputCls} /></Field>
+          </div>
+          {hsn.error && <p className="text-[13px] text-red-600 mt-2">{hsn.error}</p>}
+          {hsn.result && <div className="mt-3"><HsnResult result={hsn.result} compact /></div>}
+        </Card>
+
+        <Card title="Licence" icon={Shield} info="The regulatory licence it is sold under. The list is kept under Products › Licence Types. Saves on its own.">
+          <select value={p.licence_type_id ?? ""} disabled={licBusy}
+            onChange={(e) => {
+              const lid = e.target.value === "" ? null : Number(e.target.value);
+              saveLicence(lid, isFood(lid) ? p.food_type : null);
+            }} className={inputCls}>
+            <option value="">Not classified</option>
+            {licences.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+          </select>
+          {isFood(p.licence_type_id) && (
+            <Field label="Veg / non-veg" hint="The FSSAI green or brown mark." className="mt-3 mb-0">
+              <select value={p.food_type || ""} disabled={licBusy} onChange={(e) => saveLicence(p.licence_type_id, e.target.value)} className={inputCls}>
+                <option value="">Not set</option><option value="Veg">Veg</option><option value="Non-Veg">Non-Veg</option>
+              </select>
+            </Field>
+          )}
+        </Card>
+      </div>
+
+      <div className="space-y-5">
+        <Card title="Form and warehouse" icon={Boxes}>
+          <Field label="Product form" hint="Tablet, Syrup, Cream… Sets the warehouse zone and gives the inventory code.">
+            <select value={form.product_form} onChange={set("product_form")} className={inputCls}>
+              <option value="">Not set</option>
+              {form.product_form && !forms.includes(form.product_form) && <option value={form.product_form}>{form.product_form}</option>}
+              {forms.map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          </Field>
+          <div className="flex items-center gap-2 rounded-lg bg-gray-50 ring-1 ring-gray-200 px-3 py-2">
+            <span className="text-[13px] text-gray-600">Inventory code</span>
+            {inv?.inventory_code ? <span className="font-mono font-semibold text-gray-900">{inv.inventory_code}</span> : <span className="text-[13px] text-gray-400">given when a form is saved</span>}
+            <span className="ml-auto text-[12px] text-gray-500">permanent once set</span>
+          </div>
+        </Card>
+
+        <Card title="Pack" icon={Package}>
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Brand"><input value={form.brand_name} onChange={set("brand_name")} className={inputCls} /></Field>
+            <Field label="Consume type"><input value={form.consume_type} onChange={set("consume_type")} placeholder="Oral, Topical…" className={inputCls} /></Field>
+            <Field label="Pack size" className="mb-0"><input value={form.pack_size} onChange={set("pack_size")} className={inputCls} /></Field>
+            <Field label="Pack form" className="mb-0"><input value={form.pack_form} onChange={set("pack_form")} placeholder="Bottle, Strip, Tube…" className={inputCls} /></Field>
+          </div>
+          <details className="mt-4 group">
+            <summary className="cursor-pointer text-[13px] font-medium text-gray-600 hover:text-gray-900 inline-flex items-center gap-1.5 list-none">
+              <Ruler className="size-4" /> More details — weight and size
+              <span className="text-gray-400 font-normal">(not shown in the app)</span>
+            </summary>
+            <div className="grid grid-cols-4 gap-3 mt-3">
+              <Field label="Weight" className="mb-0"><input value={form.product_weight} onChange={set("product_weight")} className={inputCls} /></Field>
+              <Field label="Length cm" className="mb-0"><input type="number" step="0.01" value={form.length_cm} onChange={set("length_cm")} className={inputCls} /></Field>
+              <Field label="Width cm" className="mb-0"><input type="number" step="0.01" value={form.width_cm} onChange={set("width_cm")} className={inputCls} /></Field>
+              <Field label="Height cm" className="mb-0"><input type="number" step="0.01" value={form.height_cm} onChange={set("height_cm")} className={inputCls} /></Field>
+            </div>
+          </details>
+        </Card>
+
+        <Card title="Product ID" icon={Lock} info="The number partners and staff know the product by; orders and reports show it. Change it only if it was entered wrong.">
+          {unlockId ? (
+            <div className="flex items-center gap-2">
+              <input type="number" value={form.product_id} onChange={set("product_id")} className={`${inputCls} w-40`} autoFocus />
+              <span className="text-[13px] text-amber-700">Saves with the Save bar.</span>
+            </div>
+          ) : (
+            <div className="flex items-center gap-3">
+              <span className="text-[20px] font-semibold tabular-nums text-gray-900">#{form.product_id || "—"}</span>
+              <Btn size="sm" icon={Pencil} onClick={() => setUnlockId(true)}>Change</Btn>
+            </div>
+          )}
+        </Card>
+      </div>
+    </div>
+  );
+}
+
+const CONTENT_FIELDS = [
+  { k: "key_benefits", c: "benefits", label: "Key benefits", rows: 3 },
+  { k: "key_ingredients", c: "ingredients", label: "Key ingredients", rows: 3 },
+  { k: "strength", label: "Strength", rows: 2 },
+  { k: "direction_for_use", c: "directions", label: "Directions for use", rows: 3 },
+  { k: "safety_information", c: "safety", label: "Safety information", rows: 3 },
+  { k: "edetailing", c: "edetailing", label: "E-detailing", rows: 6, hint: "The detailing script and talking points for reps." },
+];
+
+function ContentTab({ form, set, contentOf, goTab }) {
+  return (
+    <div className="grid lg:grid-cols-[1fr_300px] gap-5 items-start">
+      <Card title="What partners read in the app" icon={FileText}>
+        {CONTENT_FIELDS.map((f) => (
+          <Field key={f.k} hint={f.hint}
+            label={
+              <span className="inline-flex items-center gap-2">
+                {f.label}
+                {f.c && !contentOf[f.c] && <span className="px-1.5 h-5 rounded bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200 text-[11px] font-medium inline-flex items-center">Missing</span>}
+              </span>
+            }>
+            <textarea value={form[f.k]} onChange={set(f.k)} rows={f.rows} className={`${inputCls} h-auto py-2 leading-relaxed`} />
+          </Field>
+        ))}
+      </Card>
+      <Card title="Checklist" icon={CircleCheck} actions={<ContentMeter p={{ content: contentOf }} />}>
+        <ul className="space-y-1.5">
+          {CONTENT.map((c) => (
+            <li key={c.k} className="flex items-center gap-2 text-[14px]">
+              <c.icon className={`size-4 ${contentOf[c.k] ? "text-emerald-600" : "text-gray-300"}`} />
+              <span className={contentOf[c.k] ? "text-gray-800" : "text-gray-500"}>{c.label}</span>
+              {!contentOf[c.k] && (c.k === "images" || c.k === "audio" || c.k === "description") && (
+                <button type="button" onClick={() => goTab(c.k === "description" ? "overview" : "media")} className="ml-auto text-[12px] text-indigo-700 hover:underline">
+                  Add in {c.k === "description" ? "Overview" : "Media"}
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+      </Card>
+    </div>
+  );
+}
+
+// ---- small parts -----------------------------------------------------------------
+
+function ActiveSwitch({ on, onChange }) {
+  return (
+    <button type="button" onClick={() => onChange(!on)} role="switch" aria-checked={on}
+      className={`h-10 inline-flex items-center gap-2.5 pl-3 pr-3.5 rounded-lg ring-1 text-[14px] font-medium transition-colors ${on ? "bg-emerald-500/15 ring-emerald-400/40 text-emerald-100 hover:bg-emerald-500/25" : "bg-white/5 ring-white/20 text-white/80 hover:bg-white/15"}`}>
+      <span className={`relative w-9 h-5 rounded-full transition-colors ${on ? "bg-emerald-400" : "bg-white/25"}`}>
+        <span className={`absolute top-0.5 size-4 rounded-full bg-white shadow transition-all ${on ? "left-[18px]" : "left-0.5"}`} />
+      </span>
+      {on ? "Active in the app" : <><EyeOff className="size-4" /> Hidden</>}
+    </button>
+  );
+}
+
+function ContentMeterOnDark({ p }) {
+  const have = CONTENT.filter((c) => p.content[c.k]).length;
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="w-12 h-1.5 rounded-full bg-white/15 overflow-hidden">
+        <span className="block h-full rounded-full bg-gold-400" style={{ width: `${(have / CONTENT.length) * 100}%` }} />
+      </span>
+      <span className="tabular-nums text-white/80">{have}/{CONTENT.length}</span>
+    </span>
+  );
+}
+
+function Fact({ label, icon: Icon, children }) {
+  return (
+    <div className="bg-white rounded-xl border border-stone-200 px-3.5 py-2.5">
+      <div className="flex items-center gap-1.5 text-[12px] font-medium text-gray-500"><Icon className="size-3.5" /> {label}</div>
+      <div className="mt-0.5 text-[15px] truncate">{children}</div>
+    </div>
+  );
+}
+
+function PageSkeleton() {
+  return (
+    <div className="animate-pulse">
+      <div className="h-44 rounded-2xl bg-navy-900/90 mb-5" />
+      <div className="grid grid-cols-6 gap-3 mb-5">{Array.from({ length: 6 }).map((_, i) => <div key={i} className="h-16 rounded-xl bg-white border border-stone-200" />)}</div>
+      <div className="h-80 rounded-2xl bg-white border border-stone-200" />
+    </div>
   );
 }

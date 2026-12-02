@@ -58,13 +58,28 @@ export const fyOf = (ymd = today()) => {
   return [`${y}-04-01`, `${y + 1}-03-31`];
 };
 
-const monthStart = (ymd, back = 0) => {
+export const monthStart = (ymd, back = 0) => {
   const d = parse(ymd);
   d.setDate(1);
   d.setMonth(d.getMonth() - back);
   return d.toLocaleDateString("en-CA");
 };
-const monthEnd = (ymd, back = 0) => addDays(monthStart(ymd, back - 1), -1);
+export const monthEnd = (ymd, back = 0) => addDays(monthStart(ymd, back - 1), -1);
+
+// How many whole calendar months a range covers (1 Oct – 31 Dec → 3), or 0
+// when it starts or ends mid-month.
+export const wholeMonths = (from, to) => {
+  if (!from || !to || from.slice(8) !== "01" || monthEnd(to) !== to || from > to) return 0;
+  return (Number(to.slice(0, 4)) - Number(from.slice(0, 4))) * 12 + Number(to.slice(5, 7)) - Number(from.slice(5, 7)) + 1;
+};
+
+// "Nov 2026", or "Sep – Nov 2026" / "Nov 2025 – Jan 2026", for a whole-month range.
+const monthName = (ymd, year) => parse(ymd).toLocaleDateString("en-IN", { month: "short", ...(year ? { year: "numeric" } : {}) });
+export const monthsLabel = (from, to) => {
+  if (from.slice(0, 7) === to.slice(0, 7)) return parse(from).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
+  const sameYear = from.slice(0, 4) === to.slice(0, 4);
+  return `${monthName(from, !sameYear)} – ${monthName(to, true)}`;
+};
 
 // Ready-made date ranges for filters.
 export const datePresets = (now = today()) => {
@@ -85,6 +100,7 @@ export const rangeLabel = (from, to, now = today()) => {
   if (!from && !to) return "Any date";
   const p = datePresets(now).find((x) => x.from === from && x.to === to);
   if (p) return p.label;
+  if (wholeMonths(from, to)) return monthsLabel(from, to);
   if (from && to) return `${fmtDate(from)} – ${fmtDate(to)}`;
   return from ? `From ${fmtDate(from)}` : `Till ${fmtDate(to)}`;
 };

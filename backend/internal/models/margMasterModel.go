@@ -222,7 +222,7 @@ func GetMargProductsWithBatches(ctx context.Context, db *pgxpool.Pool, search, c
 	}
 
 	batchRows, err := db.Query(ctx, `
-		SELECT margmaster_product_id, id, code, curbatch, exp, stock, mrp, rate, prate, is_deleted
+		SELECT margmaster_product_id, id, code, curbatch, exp, stock, mrp, rate, prate, is_deleted, is_current
 		FROM margmaster_product_batches
 		WHERE margmaster_product_id = ANY($1::uuid[])
 		ORDER BY curbatch`,
@@ -236,7 +236,7 @@ func GetMargProductsWithBatches(ctx context.Context, db *pgxpool.Pool, search, c
 	for batchRows.Next() {
 		var productID uuid.UUID
 		var b MargProductBatch
-		if err := batchRows.Scan(&productID, &b.ID, &b.Code, &b.CurBatch, &b.Exp, &b.Stock, &b.MRP, &b.Rate, &b.PRate, &b.IsDeleted); err != nil {
+		if err := batchRows.Scan(&productID, &b.ID, &b.Code, &b.CurBatch, &b.Exp, &b.Stock, &b.MRP, &b.Rate, &b.PRate, &b.IsDeleted, &b.IsCurrent); err != nil {
 			return page, err
 		}
 		if p, ok := byID[productID]; ok {

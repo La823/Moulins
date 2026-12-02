@@ -984,6 +984,9 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	productViewStaff.Use(middleware.RequirePermission(db, "products_view", rdb))
 	productViewStaff.HandleFunc("/products/{id}/specifications", productspec.GetProductDefaultSpecsHandler(db)).Methods("GET")
 	productViewStaff.HandleFunc("/products", products.ListProductsHandler(db, false, rdb)).Methods("GET")
+	// the redesigned admin list: every product in one lean row (search,
+	// filters and counts run in the page)
+	productViewStaff.HandleFunc("/products/table", products.ProductTableHandler(db)).Methods("GET")
 	productViewStaff.HandleFunc("/products/forms", products.AdminListProductFormsHandler(db)).Methods("GET")
 	productViewStaff.HandleFunc("/products/{id}/inventory-code", products.GetProductInventoryCodeHandler(db)).Methods("GET")
 	productViewStaff.HandleFunc("/product-licence-types", licencetypes.ListHandler(db)).Methods("GET")
