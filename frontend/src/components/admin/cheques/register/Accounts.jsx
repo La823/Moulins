@@ -128,7 +128,10 @@ export default function AccountsView({ say, refresh, initialOpen }) {
                       <Money v={a.bills_total} className="text-gray-900" />
                       <div className="text-[12px] text-gray-500 tabular-nums">{a.bills} bill{a.bills === 1 ? "" : "s"}</div>
                     </td>
-                    <td className="px-4 py-3 text-right">{a.notes > 0.5 ? <Money v={a.notes} className="text-emerald-700" /> : <span className="text-gray-300">—</span>}</td>
+                    <td className="px-4 py-3 text-right">
+                      {(a.ledger_notes ?? a.notes) > 0.5 ? <Money v={a.ledger_notes ?? a.notes} className="text-emerald-700" /> : <span className="text-gray-300">—</span>}
+                      {a.notes_off_list > 0.5 && <div className="text-[11px] text-amber-700 whitespace-nowrap" title="Debit notes passed in Marg as accounts entries, not on its bill list">{inr(a.notes_off_list)} not on bill list</div>}
+                    </td>
                     <td className="px-4 py-3 text-right">{a.marg_paid > 0.5 ? <Money v={a.marg_paid} className="text-gray-900" /> : <span className="text-gray-300">—</span>}</td>
                     <td className="px-4 py-3 text-right">{Math.abs(a.marg_other) > 0.5 ? <Money v={a.marg_other} className="text-gray-600" /> : <span className="text-gray-300">—</span>}</td>
                     <td className="px-4 py-3 text-right whitespace-nowrap font-semibold">{owe(a.expected)}</td>
@@ -166,7 +169,7 @@ function AccountPage({ k, fy, say, refresh, onBack }) {
   const steps = [
     ["Owed on 1 Apr (opening)", d.opening, "text-gray-700", ""],
     ["Purchase bills this year", d.bills_total, "text-gray-900", "+"],
-    ["Debit notes", d.notes, "text-emerald-700", "−"],
+    ["Debit notes" + (d.notes_off_list > 0.5 ? ` (${inr(d.notes_off_list)} of them passed as accounts entries, not on Marg's bill list)` : ""), d.ledger_notes ?? d.notes, "text-emerald-700", "−"],
     ["Payments (Marg's ledger)", d.marg_paid, "text-gray-900", "−"],
     ["Other entries (journals, credit notes…)", d.marg_other, "text-gray-600", "−"],
   ];

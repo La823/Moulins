@@ -127,7 +127,9 @@ const maxSkip = 200
 // on a queued cheque with no number yet gets that cheque numbered instead.
 // The cheque is post-dated to the bill's due date (bill date + the
 // supplier's credit days, 60 by default), or dated today once that has passed.
-func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, actor *uuid.UUID) (BillChequeResult, error) {
+// amount > 0 sets the cheque's amount (what Marg says is owed on the bill)
+// instead of what our own records leave on it.
+func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, amountOverride float64, actor *uuid.UUID) (BillChequeResult, error) {
 	var res BillChequeResult
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -202,7 +204,14 @@ func MakeBillCheque(ctx context.Context, db *pgxpool.Pool, invoiceKey string, ac
 	if kind != "invoice" || (queuedID == 0 && amount <= 0.5) {
 		return res, ErrBillPaid
 	}
-	if queuedID == 0 && amount-notesTotal <= 0.5 {
+	if amountOverride > 0.5 && queuedID == 0 {
+		// the cheque pays what is owed; the bill's link is that plus its
+		// notes (no more than the bill)
+		amount = float64(int64((amountOverride+notesTotal)*100+0.5)) / 100
+		if amount > total {
+			amount = total
+		}
+	} else if queuedID == 0 && amount-notesTotal <= 0.5 {
 		return res, ErrNotesCoverBill
 	}
 

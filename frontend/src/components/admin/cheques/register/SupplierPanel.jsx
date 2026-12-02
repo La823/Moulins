@@ -10,12 +10,13 @@
 // endpoints (internal/cheques/debitnotes.go).
 
 import { useCallback, useEffect, useState } from "react";
-import { BookOpen, CalendarClock, CircleAlert, CircleCheck, Factory, FileMinus, Hourglass, Link2, Plus, Receipt, Wallet, X } from "lucide-react";
+import { BookOpen, CalendarClock, Calculator, CircleAlert, CircleCheck, Factory, FileMinus, Hourglass, Link2, Plus, Receipt, Wallet, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import MargLedgerPanel from "@/components/admin/MargLedgerPanel";
 import { Btn, Money, PAY_STATES, PayStateBadge, Popover, billPayState } from "@/components/admin/cheques/ui";
 import { fmtDate, inr } from "@/lib/format";
 import { DebitNoteButton, DebitNoteForm, RemarksButton, notesLeft } from "./BillExtras";
+import OwedTab from "./OwedTab";
 
 const NOTE_STATUS = {
   open: { label: "Not in Marg yet", cls: "bg-amber-50 text-amber-800 ring-amber-200", icon: Hourglass },
@@ -26,7 +27,7 @@ const NOTE_STATUS = {
 export default function SupplierPanel({ supplierKey, onClose, say, changed }) {
   const [p, setP] = useState(null);
   const [failed, setFailed] = useState("");
-  const [tab, setTab] = useState("bills");
+  const [tab, setTab] = useState("owe");
   const [owed, setOwed] = useState(undefined); // Marg's ledger: what we owe now
   const [reload, setReload] = useState(0);
 
@@ -83,7 +84,7 @@ export default function SupplierPanel({ supplierKey, onClose, say, changed }) {
             <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10" aria-label="Close"><X className="size-5" /></button>
           </div>
           <nav className="flex gap-1 mt-3 -mb-3">
-            {[["bills", "Bills", p?.bills.length, Receipt], ["notes", "Debit notes", openNotes || null, FileMinus], ["ledger", "Marg ledger", null, BookOpen]].map(([k, l, n, Icon]) => (
+            {[["owe", "How much we owe", null, Calculator], ["bills", "Bills", p?.bills.length, Receipt], ["notes", "Debit notes", openNotes || null, FileMinus], ["ledger", "Marg ledger", null, BookOpen]].map(([k, l, n, Icon]) => (
               <button key={k} type="button" onClick={() => setTab(k)}
                 className={`relative inline-flex items-center gap-1.5 px-3 h-10 text-[13px] font-medium ${tab === k ? "text-white" : "text-white/55 hover:text-white"}`}>
                 <Icon className={`size-4 ${tab === k ? "text-gold-300" : ""}`} /> {l}
@@ -101,7 +102,8 @@ export default function SupplierPanel({ supplierKey, onClose, say, changed }) {
             <div className="space-y-3 animate-pulse">{[0, 1, 2, 3].map((i) => <div key={i} className="h-16 rounded-xl bg-white border border-stone-200" />)}</div>
           ) : (
             <>
-              {/* what we owe */}
+              {/* what we owe, by our own records (the first tab works it out from Marg) */}
+              {tab !== "owe" && <>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-5">
                 <Stat label="To pay" icon={Wallet} v={p.to_pay} />
                 <Stat label="Overdue" icon={CircleAlert} v={p.overdue} tone={p.overdue > 0.5 ? "text-red-600" : ""} />
@@ -118,7 +120,9 @@ export default function SupplierPanel({ supplierKey, onClose, say, changed }) {
                   </span>
                 )}
               </div>
+              </>}
 
+              {tab === "owe" && <OwedTab supplierKey={supplierKey} say={say} after={after} reload={reload} />}
               {tab === "bills" && <BillsTab p={p} say={say} after={after} />}
               {tab === "notes" && <NotesTab p={p} say={say} after={after} />}
               {tab === "ledger" && (

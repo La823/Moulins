@@ -239,3 +239,26 @@ func AddCancelledLeafHandler(db *pgxpool.Pool) http.HandlerFunc {
 		}
 	}
 }
+
+// GET /admin/cheques/owed?key= — how much we owe a supplier and what to pay
+// now, worked out from Marg (internal/cheques/owed.go).
+func OwedHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := strings.TrimSpace(r.URL.Query().Get("key"))
+		if !strings.HasPrefix(key, "m:") && !strings.HasPrefix(key, "p:") {
+			http.Error(w, "which supplier?", http.StatusBadRequest)
+			return
+		}
+		o, err := cheques.GetOwed(r.Context(), db, key)
+		if errors.Is(err, cheques.ErrNotFound) {
+			http.Error(w, "no bills or payments for this supplier this year", http.StatusNotFound)
+			return
+		}
+		if err != nil {
+			log.Printf("owed: %v", err)
+			http.Error(w, "could not work it out", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, o)
+	}
+}

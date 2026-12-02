@@ -1163,7 +1163,17 @@ function SupplierGroupRow({ name, g, check, folded, onToggle, big, onDetails }) 
             </button>
           )}
           <span className="ml-auto inline-flex items-center gap-1.5 text-[12px] text-gray-500">
-            Marg {check === undefined ? <span className="h-5 w-20 rounded-full bg-gray-200 animate-pulse" /> : check ? <SumBadge a={check} /> : <span className="text-gray-400">—</span>}
+            Marg {check === undefined ? <span className="h-5 w-20 rounded-full bg-gray-200 animate-pulse" /> : check ? (
+              <>
+                {check.marg_balance != null && (
+                  <span title="What Marg's live ledger says we owe them now" className="inline-flex items-center gap-1 text-[12px] text-gray-600 tabular-nums">
+                    balance <Money v={Math.abs(check.marg_balance)} strong className={check.marg_balance < -0.5 ? "text-emerald-700" : "text-gray-900"} />
+                    {check.marg_balance < -0.5 && <span className="text-emerald-700">advance</span>}
+                  </span>
+                )}
+                <SumBadge a={check} />
+              </>
+            ) : <span className="text-gray-400">—</span>}
           </span>
         </div>
       </td>

@@ -177,22 +177,26 @@ func Months(ctx context.Context, db *pgxpool.Pool, fy string) ([]MonthRow, error
 // SupplierAccount is one supplier's year: bills, payments, and how our
 // payments compare with Marg's ledger up to the last Day Book date.
 type SupplierAccount struct {
-	Key         string   `json:"key"`
-	Name        string   `json:"name"`
-	Code        *string  `json:"code"` // MFR code, when a manufacturer
-	PartyCodes  []string `json:"party_codes"`
-	Bills       int      `json:"bills"`
-	BillsTotal  float64  `json:"bills_total"`
-	Notes       float64  `json:"notes"`
-	Unpaid      float64  `json:"unpaid"`
-	Payments    int      `json:"payments"`
-	PaidTotal   float64  `json:"paid_total"`
-	LastPayment *string  `json:"last_payment"`
-	OursToEnd   float64  `json:"ours_to_end"`  // our payments up to the Day Book's last date
-	MargToEnd   *float64 `json:"marg_to_end"`  // Marg's payments to them up to then (nil: no ledger lines)
-	MargBills   *float64 `json:"marg_bills"`   // Marg's purchases from them up to then
-	MargBalance *float64 `json:"marg_balance"` // what Marg's live ledger says we owe them now (− an advance); nil without a live balance
-	BillsToEnd  float64  `json:"bills_to_end"` // our bills from them up to then
+	Key        string   `json:"key"`
+	Name       string   `json:"name"`
+	Code       *string  `json:"code"` // MFR code, when a manufacturer
+	PartyCodes []string `json:"party_codes"`
+	Bills      int      `json:"bills"`
+	BillsTotal float64  `json:"bills_total"`
+	Notes      float64  `json:"notes"`
+	// debit notes in Marg's ledger this year, and how much of them isn't on
+	// its bill list (passed as accounts entries)
+	LedgerNotes  *float64 `json:"ledger_notes,omitempty"`
+	NotesOffList *float64 `json:"notes_off_list,omitempty"`
+	Unpaid       float64  `json:"unpaid"`
+	Payments     int      `json:"payments"`
+	PaidTotal    float64  `json:"paid_total"`
+	LastPayment  *string  `json:"last_payment"`
+	OursToEnd    float64  `json:"ours_to_end"`  // our payments up to the Day Book's last date
+	MargToEnd    *float64 `json:"marg_to_end"`  // Marg's payments to them up to then (nil: no ledger lines)
+	MargBills    *float64 `json:"marg_bills"`   // Marg's purchases from them up to then
+	MargBalance  *float64 `json:"marg_balance"` // what Marg's live ledger says we owe them now (− an advance); nil without a live balance
+	BillsToEnd   float64  `json:"bills_to_end"` // our bills from them up to then
 
 	// Marg's own figures adding up (the current year, all from Marg):
 	// opening + bills - debit notes - payments - other entries = what we
@@ -252,8 +256,8 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 		owe, opn float64
 	}
 	type yearRow struct {
-		k           string
-		paid, other float64
+		k                  string
+		paid, other, notes float64
 	}
 	var years []yearRow
 	var bals []balRow
@@ -352,7 +356,8 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 			rows, err := db.Query(ctx, `
 				SELECT `+ledgerKeySQL+` AS k,
 					COALESCE(SUM(l.debit - l.credit) FILTER (WHERE l.voucher_kind = 'payment'), 0)::float8,
-					COALESCE(SUM(l.debit - l.credit) FILTER (WHERE l.voucher_kind NOT IN ('purchase', 'payment', 'debit_note')), 0)::float8
+					COALESCE(SUM(l.debit - l.credit) FILTER (WHERE l.voucher_kind NOT IN ('purchase', 'payment', 'debit_note')), 0)::float8,
+					COALESCE(SUM(l.debit - l.credit) FILTER (WHERE l.voucher_kind = 'debit_note'), 0)::float8
 				FROM v_marg_party_ledger l
 				WHERE l.voucher_date BETWEEN $1::date AND $2::date AND `+supplierLedgerSQL+`
 				  AND ($3 = '' OR `+ledgerKeySQL+` = $3)
@@ -363,7 +368,7 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 			defer rows.Close()
 			for rows.Next() {
 				var r yearRow
-				if err := rows.Scan(&r.k, &r.paid, &r.other); err != nil {
+				if err := rows.Scan(&r.k, &r.paid, &r.other, &r.notes); err != nil {
 					return err
 				}
 				years = append(years, r)
@@ -438,12 +443,22 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 	for _, r := range years {
 		if a, ok := accts[r.k]; ok {
 			a.MargPaid, a.MargOther = r.paid, r.other
+			n := r.notes
+			a.LedgerNotes = &n
 		}
 	}
-	// does it add up? opening + bills - notes - payments - other = balance
+	// does it add up? opening + bills - notes - payments - other = balance.
+	// Debit notes as Marg's ledger has them: some are passed as accounts
+	// entries and never reach its bill list (Smayan's ₹5,229 of 7 May 2026).
 	for _, a := range accts {
 		if a.Opening != nil && a.MargBalance != nil {
-			e := *a.Opening + a.BillsTotal - a.Notes - a.MargPaid - a.MargOther
+			notes := a.Notes
+			if a.LedgerNotes != nil {
+				notes = *a.LedgerNotes
+				off := *a.LedgerNotes - a.Notes
+				a.NotesOffList = &off
+			}
+			e := *a.Opening + a.BillsTotal - notes - a.MargPaid - a.MargOther
 			d := e - *a.MargBalance
 			a.Expected, a.Diff = &e, &d
 		}
@@ -710,10 +725,6 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 	}
 	for i := range d.PaymentsList {
 		p := &d.PaymentsList[i]
-		if p.PaymentDate != nil && *p.PaymentDate > d.CompareTo {
-			p.Match = "after_upload"
-			continue
-		}
 		var hit *margLine
 		if p.ChequeNo != nil && normNo(*p.ChequeNo) != "" {
 			for _, ml := range marg {
@@ -732,7 +743,13 @@ func Account(ctx context.Context, db *pgxpool.Pool, key, fy string) (*AccountDet
 			}
 		}
 		if hit == nil {
-			p.Match = "not_in_marg"
+			// dated after Marg's ledger reaches: it can't be there yet (by number
+			// it would have matched above — a mistyped date doesn't hide a match)
+			if p.PaymentDate != nil && *p.PaymentDate > d.CompareTo {
+				p.Match = "after_upload"
+			} else {
+				p.Match = "not_in_marg"
+			}
 			continue
 		}
 		hit.used = true

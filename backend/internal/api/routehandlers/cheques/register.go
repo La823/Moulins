@@ -415,13 +415,18 @@ func SetBillChequeSettingsHandler(db *pgxpool.Pool) http.HandlerFunc {
 func MakeBillChequeHandler(db *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
-			InvoiceKey string `json:"invoice_key"`
+			InvoiceKey string  `json:"invoice_key"`
+			Amount     float64 `json:"amount"` // optional: the cheque's amount (what Marg says is owed on the bill)
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&body); err != nil || strings.TrimSpace(body.InvoiceKey) == "" {
 			http.Error(w, "which bill?", http.StatusBadRequest)
 			return
 		}
-		res, err := cheques.MakeBillCheque(r.Context(), db, strings.TrimSpace(body.InvoiceKey), actorID(r))
+		if body.Amount < 0 || body.Amount > 1e11 {
+			http.Error(w, "invalid amount", http.StatusBadRequest)
+			return
+		}
+		res, err := cheques.MakeBillCheque(r.Context(), db, strings.TrimSpace(body.InvoiceKey), body.Amount, actorID(r))
 		switch {
 		case errors.Is(err, cheques.ErrNoNextCheque):
 			http.Error(w, "set the next cheque number first", http.StatusConflict)

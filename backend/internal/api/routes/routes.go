@@ -378,6 +378,7 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	admin.HandleFunc("/cheques/debit-notes/{id:[0-9]+}/cancel", chequeHandlers.CancelDebitNoteHandler(db)).Methods("POST")
 	admin.HandleFunc("/cheques/debit-notes/{id:[0-9]+}/link", chequeHandlers.LinkDebitNoteHandler(db)).Methods("POST")
 	admin.HandleFunc("/cheques/supplier", chequeHandlers.SupplierPanelHandler(db)).Methods("GET")
+	admin.HandleFunc("/cheques/owed", chequeHandlers.OwedHandler(db)).Methods("GET")
 	admin.HandleFunc("/cheques/debit-notes", chequeHandlers.ListDebitNotesHandler(db)).Methods("GET")
 	// every cheque of a bank in number order, gaps filled from here
 	admin.HandleFunc("/cheques/book", chequeHandlers.ChequeBookHandler(db)).Methods("GET")
