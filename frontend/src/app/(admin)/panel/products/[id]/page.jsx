@@ -15,7 +15,7 @@ import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useParams, useSearchParams } from "next/navigation";
 import {
-  BadgeCheck, BookOpen, Boxes, CircleCheck, EyeOff, FileText, Image as ImageIcon, Link2, Lock, Package, PackageOpen, Pencil, Receipt,
+  BadgeCheck, BookOpen, Boxes, CircleCheck, EyeOff, FileText, Image as ImageIcon, Link2, Package, PackageOpen, Pencil, Receipt,
   RotateCcw, Ruler, Save, ScrollText, Settings2, Shield, Sparkles, Tag, Users,
 } from "lucide-react";
 import { apiFetch } from "@/lib/api";
@@ -42,7 +42,7 @@ const TEXT = [
   "name", "description", "brand_name", "hsn_code", "mrp_unit", "product_form", "consume_type", "pack_size", "pack_form",
   "key_ingredients", "strength", "product_weight", "key_benefits", "direction_for_use", "safety_information", "edetailing", "marg_code",
 ];
-const NUM = ["product_id", "price", "moq", "gst_rate", "mrp", "length_cm", "width_cm", "height_cm"];
+const NUM = ["price", "moq", "gst_rate", "mrp", "length_cm", "width_cm", "height_cm"];
 const toForm = (p) => {
   const f = {};
   for (const k of TEXT) f[k] = p[k] || "";
@@ -52,7 +52,7 @@ const toForm = (p) => {
   return f;
 };
 const LABELS = {
-  name: "Name", description: "Description", price: "Price", mrp: "MRP", mrp_unit: "MRP unit", moq: "MOQ", product_id: "Product ID",
+  name: "Name", description: "Description", price: "Price", mrp: "MRP", mrp_unit: "MRP unit", moq: "MOQ",
   categories: "Categories", tags: "Tags", brand_name: "Brand", hsn_code: "HSN code", gst_rate: "GST rate", product_form: "Product form",
   consume_type: "Consume type", pack_size: "Pack size", pack_form: "Pack form", key_ingredients: "Ingredients", strength: "Strength",
   product_weight: "Weight", length_cm: "Length", width_cm: "Width", height_cm: "Height", key_benefits: "Key benefits",
@@ -156,7 +156,6 @@ function EditProduct() {
       for (const k of TEXT) body[k] = form[k].trim() || null;
       body.name = form.name.trim();
       body.description = form.description; // was always sent as text
-      body.product_id = form.product_id ? parseInt(form.product_id) : null;
       body.price = parseFloat(form.price) || 0;
       body.moq = form.moq ? parseInt(form.moq) : null;
       for (const k of ["gst_rate", "mrp", "length_cm", "width_cm", "height_cm"]) body[k] = form[k] ? parseFloat(form[k]) : null;
@@ -242,7 +241,7 @@ function EditProduct() {
         title={p.name}
         subtitle={
           <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span className="tabular-nums">#{p.product_id}</span>
+            <span className="tabular-nums" title="Product number — given once, never changes">#{p.product_id}</span>
             {inv?.inventory_code && <span className="font-mono">· {inv.inventory_code}</span>}
             {p.marg_code ? (
               <span className="inline-flex items-center gap-1">· <Link2 className="size-3" /> Marg {p.marg_code}</span>
@@ -439,7 +438,6 @@ function Overview({ form, setForm, set, categories, tagOptions, units, batches, 
 
 function Details({ id, p, form, set, setForm, say, forms, inv, licences, onPatch, reloadBatches }) {
   const hsn = useHsnLookup();
-  const [unlockId, setUnlockId] = useState(false);
   const [margBusy, setMargBusy] = useState(false);
   const [licBusy, setLicBusy] = useState(false);
   const isFood = (lid) => licences.some((t) => t.id === lid && t.name.toLowerCase() === "food");
@@ -554,19 +552,6 @@ function Details({ id, p, form, set, setForm, say, forms, inv, licences, onPatch
           </details>
         </Card>
 
-        <Card title="Product ID" icon={Lock} info="The number partners and staff know the product by; orders and reports show it. Change it only if it was entered wrong.">
-          {unlockId ? (
-            <div className="flex items-center gap-2">
-              <input type="number" value={form.product_id} onChange={set("product_id")} className={`${inputCls} w-40`} autoFocus />
-              <span className="text-[13px] text-amber-700">Saves with the Save bar.</span>
-            </div>
-          ) : (
-            <div className="flex items-center gap-3">
-              <span className="text-[20px] font-semibold tabular-nums text-gray-900">#{form.product_id || "—"}</span>
-              <Btn size="sm" icon={Pencil} onClick={() => setUnlockId(true)}>Change</Btn>
-            </div>
-          )}
-        </Card>
       </div>
     </div>
   );

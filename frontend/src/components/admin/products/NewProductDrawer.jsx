@@ -22,7 +22,7 @@ async function uploadImage(file) {
 
 export default function NewProductDrawer({ categories, onClose }) {
   const router = useRouter();
-  const [f, setF] = useState({ name: "", price: "", moq: "", product_id: "" });
+  const [f, setF] = useState({ name: "", price: "", moq: "" });
   const [cats, setCats] = useState([]);
   const [files, setFiles] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -36,7 +36,6 @@ export default function NewProductDrawer({ categories, onClose }) {
       const { id } = await apiFetch("/admin/products", {
         method: "POST",
         body: JSON.stringify({
-          product_id: f.product_id ? parseInt(f.product_id) : null,
           name: f.name.trim(),
           price: parseFloat(f.price),
           moq: f.moq ? parseInt(f.moq) : null,
@@ -60,7 +59,7 @@ export default function NewProductDrawer({ categories, onClose }) {
         <div className="px-5 py-4 border-b border-gray-200 flex items-center justify-between">
           <div>
             <h3 className="text-[17px] font-semibold text-gray-900">New product</h3>
-            <p className="text-[13px] text-gray-500">The rest — content, MRP, licence — on the product page next.</p>
+            <p className="text-[13px] text-gray-500">It gets the next product number. The rest — content, MRP, licence — on the product page next.</p>
           </div>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100" aria-label="Close"><X className="size-5" /></button>
         </div>
@@ -80,9 +79,6 @@ export default function NewProductDrawer({ categories, onClose }) {
               <input type="number" min="1" value={f.moq} onChange={(e) => setF({ ...f, moq: e.target.value })} className={inputCls} placeholder="1" />
             </Field>
           </div>
-          <Field label="Product ID" hint="Leave blank to take the next number.">
-            <input type="number" value={f.product_id} onChange={(e) => setF({ ...f, product_id: e.target.value })} className={inputCls} />
-          </Field>
           <Field label="Categories">
             <div className="rounded-lg border border-gray-200 p-2">
               <CategoryPicker options={categories} value={cats} onToggle={(c) => setCats((x) => (x.includes(c) ? x.filter((y) => y !== c) : [...x, c]))} />

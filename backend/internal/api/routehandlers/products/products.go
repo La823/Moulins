@@ -101,6 +101,10 @@ func CreateProductFromMargProductHandler(db *pgxpool.Pool, rdb *cache.Client) ht
 			req.Categories = []string{}
 		}
 		req.MargCode = &baseCode
+		// The product number is fixed: always the next from the counter, never
+		// typed in (a typed number ahead of the counter makes a later "add
+		// product" fail as a duplicate once the counter catches up).
+		req.ProductID = nil
 
 		id, err := models.CreateProduct(r.Context(), db, req)
 		if err != nil {
@@ -273,6 +277,10 @@ func CreateProductHandler(db *pgxpool.Pool, rdb *cache.Client) http.HandlerFunc 
 		if req.Categories == nil {
 			req.Categories = []string{}
 		}
+		// The product number is fixed: always the next from the counter, never
+		// typed in (a typed number ahead of the counter makes a later "add
+		// product" fail as a duplicate once the counter catches up).
+		req.ProductID = nil
 
 		id, err := models.CreateProduct(r.Context(), db, req)
 		if err != nil {
@@ -651,6 +659,9 @@ func UpdateProductHandler(db *pgxpool.Pool, rdb *cache.Client) http.HandlerFunc 
 			http.Error(w, "invalid JSON body", http.StatusBadRequest)
 			return
 		}
+		// the product number never changes once given; a sent one is ignored
+		// (old pages still send it with every save)
+		req.ProductID = nil
 
 		if err := models.UpdateProduct(r.Context(), db, id, req); err != nil {
 			if strings.HasPrefix(err.Error(), "unknown categories:") || strings.HasPrefix(err.Error(), "unknown tags:") {
