@@ -184,7 +184,6 @@ const NAV_ITEMS = [
     ],
   },
   { label: "Orders", href: "/panel/orders", permission: "orders_view", icon: ICONS.orders },
-  { label: "Unfinished Orders", href: "/panel/orders/drafts", permission: "orders_edit", icon: ICONS.orders },
   { label: "Packing", href: "/panel/packing", permission: "packing_edit", icon: ICONS.orders },
   { label: "Quotations", href: "/panel/quotations", permission: ["quotations_view", "quotations_edit"], icon: ICONS.orders },
   { label: "Payments", href: "/panel/payments", permission: "payments_view", icon: ICONS.payments },

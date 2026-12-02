@@ -16,11 +16,11 @@ export const bandIconBtn = (on) =>
 // tabs: [{ k, label, icon, count }]; count shows as a gold pill when > 0.
 export default function PageHeader({ icon: Icon, title, subtitle, above, actions, tabs, active, onTab, aside, children }) {
   return (
-    <div className="mb-6 rounded-2xl overflow-hidden shadow-lg shadow-navy-950/15 ring-1 ring-navy-950/10">
-      <div className="relative bg-gradient-to-br from-navy-950 via-navy-900 to-navy-800 text-white">
+    <div className="mb-6 rounded-2xl shadow-lg shadow-navy-950/15 ring-1 ring-navy-950/10">
+      <div className="relative rounded-2xl bg-gradient-to-br from-navy-950 via-navy-900 to-navy-800 text-white">
         <div
           aria-hidden
-          className="absolute inset-0 opacity-[0.09] pointer-events-none"
+          className="absolute inset-0 rounded-2xl opacity-[0.09] pointer-events-none"
           style={{
             backgroundImage:
               "repeating-radial-gradient(circle at 100% 0%, transparent 0 13px, #e6cf94 13px 14px), repeating-radial-gradient(circle at 0% 120%, transparent 0 17px, #ffffff 17px 18px)",
