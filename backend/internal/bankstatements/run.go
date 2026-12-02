@@ -32,12 +32,42 @@ type Result struct {
 
 var running sync.Mutex
 
+// LastCheck is when this server last read the mailbox (hourly, and on Check
+// now) and how it went, for the page. Kept in memory: a restart clears it
+// until the next hourly check.
+type LastCheck struct {
+	At     time.Time `json:"at"`
+	Saved  int       `json:"saved"`
+	Errors int       `json:"errors"`
+}
+
+var (
+	lastMu    sync.Mutex
+	lastCheck LastCheck
+)
+
+// LastChecked is the latest check, or nil before the first one.
+func LastChecked() *LastCheck {
+	lastMu.Lock()
+	defer lastMu.Unlock()
+	if lastCheck.At.IsZero() {
+		return nil
+	}
+	c := lastCheck
+	return &c
+}
+
 // Run reads statement emails from the last `days` days for every active
 // account and saves the ones not saved yet. notify may be nil (no alerts).
 func Run(ctx context.Context, db *pgxpool.Pool, days int, notify Notify) Result {
 	running.Lock()
 	defer running.Unlock()
 	var res Result
+	defer func() {
+		lastMu.Lock()
+		lastCheck = LastCheck{At: time.Now(), Saved: len(res.Saved), Errors: len(res.Errors)}
+		lastMu.Unlock()
+	}()
 
 	rt, err := GetCredential(ctx, db, CredGmailToken)
 	if err != nil {

@@ -9,7 +9,9 @@ import { useAuth } from "@/context/AuthContext";
 // admins get "Check now"): HDFC emails a statement every morning for the
 // previous day; the server reads the email, opens HDFC's statement page with
 // the saved password and stores every field and transaction
-// (internal/bankstatements, checked hourly 8 AM–8 PM). Each statement shows
+// (internal/bankstatements, checked every hour, day and night). Everything is
+// dated by the day the statement covers, never the day HDFC emailed it (often
+// the next morning, sometimes late that night). Each statement shows
 // as a block — opening, debits, credits, closing — with its transactions,
 // and "View HDFC statement" shows the page exactly as HDFC sent it.
 
@@ -56,6 +58,12 @@ export default function BankStatementsPage() {
   const [viewing, setViewing] = useState(null); // { title, html } or { title, loading }
   const [view, setView] = useState("day"); // "day": one block per date; "email": one block per HDFC email
   const [acct, setAcct] = useState(""); // account_no to show; "" = every account
+  // yesterday in India: the day whose statement should be in by now
+  const [yesterday] = useState(() => {
+    const ist = new Date(Date.now() + 330 * 60000);
+    ist.setUTCDate(ist.getUTCDate() - 1);
+    return ist.toISOString().slice(0, 10);
+  });
 
   const fetchRange = useCallback(() => apiFetch(`/admin/bank-statements?from=${from}&to=${to}`), [from, to]);
 
@@ -139,9 +147,14 @@ export default function BankStatementsPage() {
       const byDate = new Map();
       for (let d = new Date(s.period_from); d <= new Date(s.period_to); d.setUTCDate(d.getUTCDate() + 1))
         byDate.set(d.toISOString().slice(0, 10), []);
+      // a line goes under the day its statement covers: HDFC sometimes dates
+      // a line in the next day (a 30 Nov statement with a 1 Dec posting),
+      // which would otherwise make a day of its own for one account only
+      const pf = s.period_from.slice(0, 10), pt = s.period_to.slice(0, 10);
       for (const l of s.lines) {
-        const d = (l.txn_date || s.period_to).slice(0, 10);
-        if (!byDate.has(d)) byDate.set(d, []);
+        let d = (l.txn_date || s.period_to).slice(0, 10);
+        if (d < pf) d = pf;
+        if (d > pt) d = pt;
         byDate.get(d).push(l);
       }
       let bal = s.opening_balance;
@@ -199,7 +212,8 @@ export default function BankStatementsPage() {
         <div>
           <h2 className="text-lg font-semibold text-gray-800">Bank Statements</h2>
           <p className="text-xs text-gray-400 mt-0.5">
-            Read from HDFC&apos;s daily statement emails. Checked every hour from 8 AM to 8 PM.
+            Read from HDFC&apos;s daily statement emails, dated by the day each statement covers. Checked every hour.
+            {data.last_check && <> Last checked {fmtWhen(data.last_check.at)}.</>}
           </p>
         </div>
         {isAdmin && (
@@ -278,8 +292,9 @@ export default function BankStatementsPage() {
               )}
             </div>
           </div>
-          <div className="text-[11px] text-gray-400 mt-2">
-            {acc.statement_count} statement{acc.statement_count === 1 ? "" : "s"} saved since {fmtDate(acc.first_period_from)} · last read {fmtWhen(acc.last_fetched_at)}
+          <AccountStatus acc={acc} yesterday={yesterday} />
+          <div className="text-[11px] text-gray-400 mt-1">
+            {acc.statement_count} statement{acc.statement_count === 1 ? "" : "s"} saved since {fmtDate(acc.first_period_from)}
           </div>
         </div>
         );
@@ -363,8 +378,8 @@ export default function BankStatementsPage() {
                       )}
                     </div>
                     <div className="text-[11px] text-gray-400">
-                      {view === "day" && multiDay ? `Part of the ${fmtDate(st.period_from)} – ${fmtDate(st.period_to)} email · ` : ""}
-                      Email received {fmtWhen(st.email_received_at)}
+                      {view === "day" && multiDay ? `Part of HDFC's ${fmtDate(st.period_from)} – ${fmtDate(st.period_to)} statement · ` : ""}
+                      HDFC emailed it {fmtWhen(st.email_received_at)}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-gray-600">
@@ -398,6 +413,9 @@ export default function BankStatementsPage() {
                           <tr key={l.line_no} className="align-top hover:bg-gray-50">
                             <td className="px-4 py-2 whitespace-nowrap text-gray-700">
                               {fmtDate(l.txn_date)}
+                              {view === "day" && l.txn_date && l.txn_date.slice(0, 10) !== b.date && (
+                                <span className="block text-[11px] text-amber-700">posted next day by HDFC</span>
+                              )}
                               {l.value_date && l.txn_date && l.value_date !== l.txn_date && (
                                 <span className="block text-[11px] text-gray-400">value {fmtDate(l.value_date)}</span>
                               )}
@@ -440,6 +458,29 @@ export default function BankStatementsPage() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// "Up to date" when yesterday's statement (India time) is saved, otherwise
+// which day's statement HDFC hasn't emailed yet — so a late email doesn't
+// look like the page has stopped working.
+function AccountStatus({ acc, yesterday }) {
+  const latest = acc.latest_period_to?.slice(0, 10);
+  if (!latest) return null;
+  if (latest >= yesterday)
+    return (
+      <div className="mt-3 inline-flex items-center gap-1.5 text-xs text-emerald-700 bg-emerald-50 rounded-md px-2 py-1">
+        <span className="size-1.5 rounded-full bg-emerald-500" /> Up to date — statement for {fmtDate(latest)} saved
+      </div>
+    );
+  const next = new Date(latest + "T00:00:00Z");
+  next.setUTCDate(next.getUTCDate() + 1);
+  const waiting = next.toISOString().slice(0, 10);
+  return (
+    <div className="mt-3 inline-flex items-center gap-1.5 text-xs text-amber-800 bg-amber-50 rounded-md px-2 py-1">
+      <span className="size-1.5 rounded-full bg-amber-500" />
+      Waiting for HDFC: the statement for {fmtDate(waiting)}{waiting < yesterday ? ` – ${fmtDate(yesterday)}` : ""} hasn&apos;t been emailed yet. Saved up to {fmtDate(latest)}.
     </div>
   );
 }

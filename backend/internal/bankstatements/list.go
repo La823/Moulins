@@ -76,13 +76,16 @@ type Overview struct {
 	Accounts   []Account          `json:"accounts"`
 	Statements []StatementSummary `json:"statements"`
 	Problems   []Problem          `json:"problems"`
+	// when the server last read the mailbox (nil until its first check
+	// after a restart)
+	LastCheck *LastCheck `json:"last_check,omitempty"`
 }
 
 // List returns the accounts, the statements of accountNo ("" = every
 // account) whose period touches [from, to], newest first, and any emails
 // that failed and were not later saved.
 func List(ctx context.Context, db *pgxpool.Pool, accountNo string, from, to time.Time) (*Overview, error) {
-	out := &Overview{Accounts: []Account{}, Statements: []StatementSummary{}, Problems: []Problem{}}
+	out := &Overview{Accounts: []Account{}, Statements: []StatementSummary{}, Problems: []Problem{}, LastCheck: LastChecked()}
 
 	rows, err := db.Query(ctx, `
 		SELECT a.account_no, a.bank, a.last4, a.active,

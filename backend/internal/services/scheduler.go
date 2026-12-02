@@ -55,13 +55,13 @@ func StartScheduler(db *pgxpool.Pool) {
 			go officialupdates.Run(context.Background(), db, SendDirectNotification)
 		}
 
-		// HDFC statement emails, once an hour from 8 AM to 8 PM India time
-		// (they arrive between about 7 and 10 AM; see dispatchBankStatements).
-		if ist := time.Now().In(margsyncIST); ist.Hour() >= 8 && ist.Hour() <= 20 {
-			if hour := ist.Format("2006-01-02 15"); hour != lastBankStatementsHour {
-				lastBankStatementsHour = hour
-				dispatchBankStatements(db)
-			}
+		// HDFC statement emails, once an hour, day and night (see
+		// dispatchBankStatements). They usually come 7–10 AM, but some arrive
+		// late at night (30 Nov 2026's ***2260 statement at 10:42 PM) and an
+		// 8 AM–8 PM window left those a day behind.
+		if hour := time.Now().In(margsyncIST).Format("2006-01-02 15"); hour != lastBankStatementsHour {
+			lastBankStatementsHour = hour
+			dispatchBankStatements(db)
 		}
 
 		today := time.Now().Format("2006-01-02")
