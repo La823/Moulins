@@ -165,9 +165,26 @@ func IsValidPermission(p string) bool {
 	return false
 }
 
+// GetPermissions is everything an employee may do: their own permissions and
+// their staff role's (migration 205). Login, /me and the app use this.
 func GetPermissions(ctx context.Context, db *pgxpool.Pool, userID uuid.UUID) ([]string, error) {
-	rows, err := db.Query(ctx,
-		`SELECT permission FROM employee_permissions WHERE user_id = $1 ORDER BY permission`,
+	return queryPermissions(ctx, db, `
+		SELECT permission FROM employee_permissions WHERE user_id = $1
+		UNION
+		SELECT rp.permission FROM employee_staff_roles er
+		JOIN staff_role_permissions rp ON rp.role_id = er.role_id
+		WHERE er.user_id = $1
+		ORDER BY 1`, userID)
+}
+
+// GetOwnPermissions is only the permissions given to the employee personally
+// (not through their role) — what the employee page edits.
+func GetOwnPermissions(ctx context.Context, db *pgxpool.Pool, userID uuid.UUID) ([]string, error) {
+	return queryPermissions(ctx, db, `SELECT permission FROM employee_permissions WHERE user_id = $1 ORDER BY permission`, userID)
+}
+
+func queryPermissions(ctx context.Context, db *pgxpool.Pool, sql string, userID uuid.UUID) ([]string, error) {
+	rows, err := db.Query(ctx, sql,
 		userID,
 	)
 	if err != nil {
@@ -216,7 +233,9 @@ func SetPermissions(ctx context.Context, db *pgxpool.Pool, userID uuid.UUID, per
 func HasPermission(ctx context.Context, db *pgxpool.Pool, userID uuid.UUID, permission string) (bool, error) {
 	var exists bool
 	err := db.QueryRow(ctx,
-		`SELECT EXISTS(SELECT 1 FROM employee_permissions WHERE user_id = $1 AND permission = $2)`,
+		`SELECT EXISTS(SELECT 1 FROM employee_permissions WHERE user_id = $1 AND permission = $2)
+		     OR EXISTS(SELECT 1 FROM employee_staff_roles er JOIN staff_role_permissions rp ON rp.role_id = er.role_id
+		                WHERE er.user_id = $1 AND rp.permission = $2)`,
 		userID, permission,
 	).Scan(&exists)
 	return exists, err

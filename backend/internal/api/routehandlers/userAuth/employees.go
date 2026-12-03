@@ -24,7 +24,9 @@ type EmployeeDetailResponse struct {
 	IsPhoneVerified bool      `json:"is_phone_verified"`
 	LastLoginAt     *string   `json:"last_login_at,omitempty"`
 	CreatedAt       string    `json:"created_at"`
-	Permissions     []string  `json:"permissions"`
+	Permissions     []string  `json:"permissions"` // their own; what their role adds is in staff_role
+	// their staff role (migration 205), with its permissions; absent if none
+	StaffRole  *models.StaffRole `json:"staff_role,omitempty"`
 	StaffGroup      *string   `json:"staff_group,omitempty"` // "dispatch" for the dispatch team
 }
 
@@ -48,10 +50,14 @@ func GetEmployeeDetailHandler(db *pgxpool.Pool) http.HandlerFunc {
 			return
 		}
 
-		perms, err := models.GetPermissions(r.Context(), db, userID)
+		perms, err := models.GetOwnPermissions(r.Context(), db, userID)
 		if err != nil {
 			log.Printf("get employee permissions error: %v", err)
 			perms = []string{}
+		}
+		staffRole, err := models.GetEmployeeStaffRole(r.Context(), db, userID)
+		if err != nil {
+			log.Printf("get employee staff role error: %v", err)
 		}
 
 		resp := EmployeeDetailResponse{
@@ -64,6 +70,7 @@ func GetEmployeeDetailHandler(db *pgxpool.Pool) http.HandlerFunc {
 			IsPhoneVerified: user.IsPhoneVerified,
 			CreatedAt:       user.CreatedAt.Format("2006-01-02T15:04:05Z07:00"),
 			Permissions:     perms,
+			StaffRole:       staffRole,
 			StaffGroup:      user.StaffGroup,
 		}
 

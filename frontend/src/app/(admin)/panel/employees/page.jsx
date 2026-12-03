@@ -3,7 +3,7 @@
 import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { CalendarCheck } from "lucide-react";
+import { CalendarCheck, UsersRound } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { apiFetch } from "@/lib/api";
 import PasswordRules, { isPasswordValid } from "@/components/admin/PasswordRules";
@@ -139,6 +139,9 @@ export default function EmployeesPage() {
       <div className="flex items-center justify-between mb-6">
         <h2 className="text-lg font-semibold text-gray-800">Employees</h2>
         <div className="flex items-center gap-2">
+        <Link href="/panel/employees/roles" className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-gray-300 text-gray-800 rounded-lg text-sm font-medium hover:bg-gray-50">
+          <UsersRound className="size-4" /> Roles
+        </Link>
         {canAttendance && (
           <Link href="/panel/attendance" className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-gray-300 text-gray-800 rounded-lg text-sm font-medium hover:bg-gray-50">
             <CalendarCheck className="size-4" /> Attendance

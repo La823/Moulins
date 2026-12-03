@@ -6,7 +6,7 @@
 // and, for an employee, their own attendance and leave.
 
 import { useEffect, useState } from "react";
-import { CalendarCheck, CalendarDays, CalendarOff, ShieldCheck, Truck, UserRound, Users } from "lucide-react";
+import { CalendarCheck, CalendarDays, CalendarOff, KeyRound, ShieldCheck, Truck, UserRound, Users } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
 import PageHeader from "@/components/admin/ui/PageHeader";
@@ -36,6 +36,7 @@ export default function Team() {
   const [admins, setAdmins] = useState(null);
   const [att, setAtt] = useState(null);
   const [leaves, setLeaves] = useState(null);
+  const [roles, setRoles] = useState(null);
 
   useEffect(() => {
     if (!user) return;
@@ -43,6 +44,7 @@ export default function Team() {
     const set = (fn) => (v) => !off && fn(v);
     if (can("employees_view"))
       apiFetch("/admin/employees").then((d) => set(setEmployees)(Array.isArray(d) ? d : d?.employees || [])).catch(() => set(setEmployees)([]));
+    if (can("employees_view")) apiFetch("/admin/staff-roles").then((d) => set(setRoles)(d.roles || [])).catch(() => set(setRoles)([]));
     if (can("admins_view"))
       apiFetch("/admin/admins").then((d) => set(setAdmins)(Array.isArray(d) ? d : d?.admins || [])).catch(() => set(setAdmins)([]));
     if (can("etime_view")) {
@@ -74,6 +76,11 @@ export default function Team() {
           <HubCard href="/panel/employees" icon={UserRound} title="Employees"
             about="Staff logins, what each can see and do, and their profiles."
             value={staff ? staff.length : null} sub="staff" />
+        )}
+        {can("employees_view") && (
+          <HubCard href="/panel/employees/roles" icon={KeyRound} tone="bg-amber-50 text-amber-700" title="Roles"
+            about="What each kind of job can do: Sales, Accounts, Purchase… Give people a role on their page."
+            value={roles ? roles.length : null} sub={roles ? `role${roles.length === 1 ? "" : "s"} · ${roles.reduce((t, r) => t + r.members, 0)} people have one` : null} />
         )}
         {can("employees_view") && (
           <HubCard href="/panel/dispatch-team" icon={Truck} tone="bg-sky-50 text-sky-700" title="Dispatch team"

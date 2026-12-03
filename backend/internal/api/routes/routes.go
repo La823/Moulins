@@ -351,7 +351,6 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	admin.Use(middleware.AdminOnly)
 
 	admin.HandleFunc("/users", userauth.GetLastUsersHandler(db)).Methods("GET")
-	admin.HandleFunc("/permissions", userauth.ListAvailablePermissionsHandler()).Methods("GET")
 	admin.HandleFunc("/vector-search/backfill", vectorsearchHandlers.BackfillHandler(db)).Methods("POST")
 	admin.HandleFunc("/vector-search/ask", vectorsearchHandlers.AskHandler(db)).Methods("POST")
 	admin.HandleFunc("/product-assistant/ask", productragHandlers.AdminAskHandler(db, rdb)).Methods("POST")
@@ -424,6 +423,9 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	employeesViewStaff.HandleFunc("/employees/{id}", userauth.GetEmployeeDetailHandler(db)).Methods("GET")
 	employeesViewStaff.HandleFunc("/employees/{id}/permissions", userauth.GetPermissionsHandler(db)).Methods("GET")
 	employeesViewStaff.HandleFunc("/employees/{id}/audit-log", userauth.GetEmployeeAuditLogHandler(db)).Methods("GET")
+	employeesViewStaff.HandleFunc("/staff-roles", userauth.ListStaffRolesHandler(db)).Methods("GET")
+	// the permission names, for the permission editors (was admin-only)
+	employeesViewStaff.HandleFunc("/permissions", userauth.ListAvailablePermissionsHandler()).Methods("GET")
 
 	employeesEditStaff := protected.PathPrefix("/admin").Subrouter()
 	employeesEditStaff.Use(middleware.StaffOnly)
@@ -432,6 +434,11 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	employeesEditStaff.HandleFunc("/employees/{id}/email", userauth.UpdateEmployeeEmailHandler(db, rdb)).Methods("PUT")
 	employeesEditStaff.HandleFunc("/employees/{id}/permissions", userauth.SetPermissionsHandler(db, rdb)).Methods("PUT")
 	employeesEditStaff.HandleFunc("/employees/{id}/role", userauth.UpdateEmployeeRoleHandler(db, rdb)).Methods("PUT")
+	// staff roles (migration 205): named sets of permissions given to employees
+	employeesEditStaff.HandleFunc("/employees/{id}/staff-role", userauth.SetEmployeeStaffRoleHandler(db, rdb)).Methods("PUT")
+	employeesEditStaff.HandleFunc("/staff-roles", userauth.SaveStaffRoleHandler(db, rdb)).Methods("POST")
+	employeesEditStaff.HandleFunc("/staff-roles/{id:[0-9]+}", userauth.SaveStaffRoleHandler(db, rdb)).Methods("PUT")
+	employeesEditStaff.HandleFunc("/staff-roles/{id:[0-9]+}", userauth.DeleteStaffRoleHandler(db, rdb)).Methods("DELETE")
 
 	employeesDeleteStaff := protected.PathPrefix("/admin").Subrouter()
 	employeesDeleteStaff.Use(middleware.StaffOnly)

@@ -56,7 +56,7 @@ const readBatch = () => {
 const fromQueue = (x) => ({
   id: x.id,
   form: {
-    no: x.cheque_no || "", date: x.payment_date || today(), payee: x.payee, partyCode: null, manufacturerId: x.manufacturer_id || null,
+    no: x.cheque_no || "", date: x.payment_date || today(), payee: x.payee, partyCode: x.marg_party_code || null, manufacturerId: x.manufacturer_id || null,
     otherPayee: !x.manufacturer_id, amount: Number(x.amount).toFixed(2), acPayee: !!x.ac_payee, memo: x.memo || "",
   },
   links: (x.invoices || []).map((a) => ({ inv: a, amount: Math.abs(a.amount).toFixed(2), own: a.amount })),
@@ -68,7 +68,7 @@ const fromQueue = (x) => ({
 const queueBody = (f, ls, numbered = false) => ({
   method: "cheque", status: "queued", cheque_no: numbered && f.no.trim() ? f.no.trim() : null, payment_date: f.date || null, payee: f.payee.trim(),
   amount: toCents(f.amount) / 100, manufacturer_id: f.otherPayee ? null : f.manufacturerId, other_payee: !!f.otherPayee,
-  ac_payee: !!f.acPayee, memo: f.memo || "", invoices: toLinks(ls),
+  marg_party_code: f.otherPayee ? f.partyCode || null : null, ac_payee: !!f.acPayee, memo: f.memo || "", invoices: toLinks(ls),
 });
 
 // The cheque book's next number to suggest: the first free one.
@@ -330,6 +330,7 @@ function ChequesWriter() {
           method: "cheque", bank: counter?.bank || p.name, cheque_no: f.no.trim(), payment_date: f.date || null, payee: f.payee.trim(),
           amount: toCents(f.amount) / 100, status: "made", source: "print", cheque_profile_id: p.id,
           manufacturer_id: f.otherPayee ? null : f.manufacturerId, other_payee: f.otherPayee,
+          marg_party_code: f.otherPayee ? f.partyCode || null : null,
           invoices: toLinks(ls),
         }),
       });
@@ -736,7 +737,7 @@ function WritePanel({ profiles, p, form, setForm, cents, warn, inputs, links, se
       <Field label="Pay to">
         <ManufacturerPicker
           value={{ manufacturer_id: form.manufacturerId, payee: form.payee, other_payee: form.otherPayee }}
-          onChange={(v) => setForm((f) => ({ ...f, manufacturerId: v.manufacturer_id, payee: v.payee, otherPayee: v.other_payee, partyCode: null }))}
+          onChange={(v) => setForm((f) => ({ ...f, manufacturerId: v.manufacturer_id, payee: v.payee, otherPayee: v.other_payee, partyCode: v.marg_party_code || null }))}
           otherInput={
             <PayeeInput
               inputRef={ref("payee")} value={form.payee} partyCode={form.partyCode}

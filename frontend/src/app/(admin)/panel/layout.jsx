@@ -339,6 +339,7 @@ const INNER_PAGES = [
   { href: "/panel/marg-parties", label: "Marg Parties", parent: "/panel/users", permission: "marg_master_view", keywords: "ledger accounts marg party rid" },
   { href: "/panel/users?view=map", label: "Partner map", parent: "/panel/users", permission: "partners_view", keywords: "map partners map states cities" },
   // Employees
+  { href: "/panel/employees/roles", label: "Roles", parent: "/panel/employees", permission: "employees_view", keywords: "staff roles permissions sales accounts purchase who can do what" },
   { href: "/panel/attendance", label: "Attendance", parent: "/panel/employees", permission: "etime_view", keywords: "etime punch late fingerprint" },
 ];
 

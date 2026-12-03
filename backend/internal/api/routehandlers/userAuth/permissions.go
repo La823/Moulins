@@ -32,15 +32,21 @@ func GetPermissionsHandler(db *pgxpool.Pool) http.HandlerFunc {
 			return
 		}
 
-		perms, err := models.GetPermissions(r.Context(), db, userID)
+		// their own permissions (what PUT sets), and apart, what their staff
+		// role adds — so saving what was read never copies the role's in
+		perms, err := models.GetOwnPermissions(r.Context(), db, userID)
 		if err != nil {
 			log.Printf("get permissions error: %v", err)
 			http.Error(w, "could not fetch permissions", http.StatusInternalServerError)
 			return
 		}
+		out := map[string]any{"permissions": perms}
+		if role, err := models.GetEmployeeStaffRole(r.Context(), db, userID); err == nil && role != nil {
+			out["staff_role"] = role
+		}
 
 		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string][]string{"permissions": perms})
+		json.NewEncoder(w).Encode(out)
 	}
 }
 

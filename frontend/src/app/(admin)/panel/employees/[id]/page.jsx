@@ -1,587 +1,408 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useParams, useRouter } from "next/navigation";
+// An employee's page. The navy band names them (phone, role, last login) with
+// a ⋯ menu for making them an admin (or back) and deleting them (type
+// "delete"), and three tabs:
+//   Overview     — contact, app login (password shown on request, changed),
+//                  partners assigned to them, meetings & requests
+//   Permissions  — what they can see and do, by area (PermissionsEditor)
+//   Activity     — the higher-signal things they did (deletes, credential,
+//                  permission, product and partner changes)
+// Admins can do everything, so they have no Permissions tab; the dispatch team
+// logs in to the MPPL Team app only. ?tab= keeps the tab in the address.
+// Backend: /admin/employees/{id} (+ /password, /email, /role, /permissions,
+// /audit-log).
+
+import { Suspense, useEffect, useState } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
+import {
+  ArrowLeft, BriefcaseBusiness, Check, Eye, EyeOff, History, KeyRound, MoreHorizontal, Pencil, Phone, ShieldCheck, ShieldMinus, SlidersHorizontal,
+  Trash2, TriangleAlert, Truck, UserRound,
+} from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { useBreadcrumbTitle } from "@/components/admin/Breadcrumbs";
+import PageHeader, { bandGhostBtn, bandIconBtn } from "@/components/admin/ui/PageHeader";
+import { Btn, Empty, Popover, cardCls, inputCls, useToast } from "@/components/admin/ui/kit";
+import { ConfirmDialog } from "@/components/admin/products/ui";
+import PermissionsEditor from "@/components/admin/employees/PermissionsEditor";
 import UserMeetingsRequests from "@/components/admin/UserMeetingsRequests";
 import AssignmentPanel from "@/components/admin/AssignmentPanel";
 import PasswordRules, { isPasswordValid } from "@/components/admin/PasswordRules";
-import { useBreadcrumbTitle } from "@/components/admin/Breadcrumbs";
+import { ago, fmtDateLong, fmtWhen } from "@/lib/format";
 
-export default function EmployeeDetailPage() {
+const nice = (s) => (!s || s !== s.toUpperCase() ? s : s.toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase()));
+
+export default function Page() {
+  return (
+    <Suspense fallback={null}>
+      <Employee />
+    </Suspense>
+  );
+}
+
+function Employee() {
   const { id } = useParams();
   const router = useRouter();
-  const [employee, setEmployee] = useState(null);
-  useBreadcrumbTitle(employee?.username);
-  const [loading, setLoading] = useState(true);
-
-  // Password state
-  const [showPassword, setShowPassword] = useState(false);
-  const [editingPassword, setEditingPassword] = useState(false);
-  const [newPassword, setNewPassword] = useState("");
-  const [savingPassword, setSavingPassword] = useState(false);
-  const [pwSuccess, setPwSuccess] = useState("");
-  const [pwError, setPwError] = useState("");
-
-  // Permissions state
-  const [allPermissions, setAllPermissions] = useState([]);
-  const [permState, setPermState] = useState({});
-  const [savingPerms, setSavingPerms] = useState(false);
-  const [permSuccess, setPermSuccess] = useState("");
+  const params = useSearchParams();
+  const [emp, setEmp] = useState(null);
+  const [missing, setMissing] = useState(false);
+  const [log, setLog] = useState(null);
+  const [tab, setTabRaw] = useState(params.get("tab") || "overview");
+  const [ask, setAsk] = useState(null);
   const [deleting, setDeleting] = useState(false);
-
-  // Role state
-  const [changingRole, setChangingRole] = useState(false);
-  const [roleError, setRoleError] = useState("");
-
-  // Email state
-  const [emailInput, setEmailInput] = useState("");
-  const [savingEmail, setSavingEmail] = useState(false);
-  const [emailError, setEmailError] = useState("");
-  const [emailSuccess, setEmailSuccess] = useState("");
-
-  // Activity log
-  const [auditLog, setAuditLog] = useState([]);
+  const [toast, say] = useToast();
+  useBreadcrumbTitle(emp ? nice(emp.username) || emp.phone_number : null);
 
   useEffect(() => {
-    apiFetch(`/admin/employees/${id}`)
-      .then((data) => {
-        setEmployee(data);
-        setEmailInput(data?.email || "");
-        const state = {};
-        (data.permissions || []).forEach((p) => {
-          state[p] = true;
-        });
-        setPermState(state);
-      })
-      .catch(() => setEmployee(null))
-      .finally(() => setLoading(false));
-
-    apiFetch("/admin/permissions")
-      .then((data) => setAllPermissions(data.permissions || []))
-      .catch(() => setAllPermissions([]));
-
-    apiFetch(`/admin/employees/${id}/audit-log`)
-      .then((data) => setAuditLog(data.entries || []))
-      .catch(() => setAuditLog([]));
+    apiFetch(`/admin/employees/${id}`).then(setEmp).catch(() => setMissing(true));
+    apiFetch(`/admin/employees/${id}/audit-log`).then((d) => setLog(d.entries || [])).catch(() => setLog([]));
   }, [id]);
 
-  // Clear success messages
-  useEffect(() => {
-    if (pwSuccess) {
-      const t = setTimeout(() => setPwSuccess(""), 4000);
-      return () => clearTimeout(t);
-    }
-  }, [pwSuccess]);
-
-  useEffect(() => {
-    if (permSuccess) {
-      const t = setTimeout(() => setPermSuccess(""), 4000);
-      return () => clearTimeout(t);
-    }
-  }, [permSuccess]);
-
-  const handlePasswordSave = async () => {
-    if (!isPasswordValid(newPassword)) {
-      setPwError("Password doesn't meet all the requirements below");
-      return;
-    }
-    setSavingPassword(true);
-    setPwError("");
-    try {
-      await apiFetch(`/admin/employees/${id}/password`, {
-        method: "PUT",
-        body: JSON.stringify({ password: newPassword }),
-      });
-      setEmployee((prev) => ({ ...prev, plain_password: newPassword }));
-      setNewPassword("");
-      setEditingPassword(false);
-      setPwSuccess("Password updated");
-    } catch (err) {
-      setPwError(err.message);
-    } finally {
-      setSavingPassword(false);
-    }
+  const setTab = (k) => {
+    setTabRaw(k);
+    const u = new URL(window.location.href);
+    if (k === "overview") u.searchParams.delete("tab");
+    else u.searchParams.set("tab", k);
+    window.history.replaceState(window.history.state, "", u);
   };
 
-  const handleEmailSave = async (e) => {
-    e.preventDefault();
-    setSavingEmail(true);
-    setEmailError("");
-    setEmailSuccess("");
-    try {
-      await apiFetch(`/admin/employees/${id}/email`, {
-        method: "PUT",
-        body: JSON.stringify({ email: emailInput.trim() }),
-      });
-      setEmployee((prev) => ({ ...prev, email: emailInput.trim() || null }));
-      setEmailSuccess("Saved");
-      setTimeout(() => setEmailSuccess(""), 3000);
-    } catch (err) {
-      setEmailError(err.message);
-    } finally {
-      setSavingEmail(false);
-    }
-  };
-
-  const handleSavePermissions = async () => {
-    setSavingPerms(true);
-    try {
-      const perms = Object.entries(permState)
-        .filter(([, v]) => v)
-        .map(([k]) => k);
-      await apiFetch(`/admin/employees/${id}/permissions`, {
-        method: "PUT",
-        body: JSON.stringify({ permissions: perms }),
-      });
-      setEmployee((prev) => ({ ...prev, permissions: perms }));
-      setPermSuccess("Permissions updated");
-    } catch (err) {
-      alert("Failed to save permissions: " + err.message);
-    } finally {
-      setSavingPerms(false);
-    }
-  };
-
-  const handleRoleChange = async (newRole) => {
-    const verb = newRole === "admin" ? "promote" : "demote";
-    if (!window.confirm(`${verb === "promote" ? "Promote" : "Demote"} "${employee.username || employee.phone_number}" ${verb === "promote" ? "to" : "from"} admin? They'll need to log in again for this to take effect.`)) return;
-    setChangingRole(true);
-    setRoleError("");
-    try {
-      await apiFetch(`/admin/employees/${id}/role`, {
-        method: "PUT",
-        body: JSON.stringify({ role: newRole }),
-      });
-      setEmployee((prev) => ({ ...prev, role: newRole }));
-    } catch (err) {
-      setRoleError(err.message);
-    } finally {
-      setChangingRole(false);
-    }
-  };
-
-  const handleDelete = async () => {
-    if (!window.confirm(`Delete employee "${employee.username || employee.phone_number}"? This cannot be undone.`)) return;
-    setDeleting(true);
-    try {
-      await apiFetch(`/admin/employees/${id}`, { method: "DELETE" });
-      router.push("/panel/employees");
-    } catch (err) {
-      alert("Failed to delete employee: " + err.message);
-      setDeleting(false);
-    }
-  };
-
-  if (loading) {
+  if (missing)
     return (
-      <div className="space-y-4">
-        <div className="animate-pulse bg-white rounded-xl border border-gray-200 p-6">
-          <div className="h-5 bg-gray-100 rounded w-1/3 mb-3" />
-          <div className="h-4 bg-gray-100 rounded w-1/2" />
-        </div>
-        <div className="animate-pulse bg-white rounded-xl border border-gray-200 p-6">
-          <div className="h-4 bg-gray-100 rounded w-full mb-2" />
-          <div className="h-4 bg-gray-100 rounded w-3/4" />
-        </div>
+      <div className={cardCls}>
+        <Empty icon={UserRound} title="Employee not found"><Link href="/panel/employees" className="text-indigo-700 font-medium">Back to employees</Link></Empty>
       </div>
     );
-  }
-
-  if (!employee) {
+  if (!emp)
     return (
-      <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
-        <p className="text-sm text-gray-400">Employee not found</p>
-        <Link
-          href="/panel/employees"
-          className="mt-3 inline-block text-sm text-gray-600 hover:text-gray-900 underline"
-        >
-          Back to employees
-        </Link>
+      <div className="space-y-4 animate-pulse">
+        <div className="h-40 rounded-2xl bg-navy-900/80" />
+        <div className={`${cardCls} h-64`} />
       </div>
     );
-  }
+
+  const isAdmin = emp.role === "admin";
+  const dispatch = emp.staff_group === "dispatch";
+  const name = nice(emp.username) || emp.phone_number;
+  const perms = emp.permissions || [];
+  const TABS = [
+    { k: "overview", label: "Overview", icon: UserRound },
+    ...(!isAdmin && !dispatch ? [{ k: "permissions", label: "Permissions", icon: SlidersHorizontal, count: perms.length }] : []),
+    { k: "activity", label: "Activity", icon: History },
+  ];
+  const active = TABS.some((t) => t.k === tab) ? tab : "overview";
+
+  const changeRole = (role) =>
+    setAsk({
+      title: role === "admin" ? `Make ${name} an admin?` : `Make ${name} an employee again?`,
+      body: role === "admin"
+        ? "Admins can see and do everything in the panel, whatever their permissions. They need to log in again for it to take effect."
+        : "They go back to only what their permissions allow. They need to log in again for it to take effect.",
+      confirm: role === "admin" ? "Make admin" : "Make employee",
+      run: async () => {
+        try {
+          await apiFetch(`/admin/employees/${id}/role`, { method: "PUT", body: JSON.stringify({ role }) });
+          setEmp((e) => ({ ...e, role }));
+          say(role === "admin" ? `${name} is now an admin.` : `${name} is an employee again.`);
+        } catch (e) {
+          say(e.message || "Could not change it", true);
+        }
+      },
+    });
 
   return (
     <>
-      {/* Back link */}
-      <Link
-        href="/panel/employees"
-        className="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-900 mb-5"
-      >
-        <svg
-          className="w-4 h-4"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth={1.5}
-          viewBox="0 0 24 24"
-        >
-          <path
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            d="M15.75 19.5 8.25 12l7.5-7.5"
-          />
-        </svg>
-        All Employees
-      </Link>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Left column — employee info */}
-        <div className="lg:col-span-1 space-y-5">
-          {/* Profile card */}
-          <div className="bg-white rounded-xl border border-gray-200 p-6">
-            <div className="flex items-center gap-4 mb-5">
-              <div className="w-14 h-14 rounded-full bg-gray-900 flex items-center justify-center text-white text-xl font-medium">
-                {(employee.username || employee.phone_number || "?")
-                  .charAt(0)
-                  .toUpperCase()}
-              </div>
-              <div>
-                <h2 className="text-lg font-semibold text-gray-900">
-                  {employee.username || "No name"}
-                </h2>
-                <p className="text-sm text-gray-500 capitalize">
-                  {employee.staff_group === "dispatch" ? "Dispatch team" : employee.role}
-                </p>
-              </div>
-            </div>
-
-            <div className="mb-4">
-              {roleError && (
-                <p className="text-xs text-red-600 mb-2">{roleError}</p>
-              )}
-              {employee.staff_group === "dispatch" ? null : employee.role === "employee" ? (
-                <button
-                  onClick={() => handleRoleChange("admin")}
-                  disabled={changingRole}
-                  className="w-full px-3 py-2 text-xs font-medium bg-blue-50 text-blue-700 rounded-lg hover:bg-blue-100 disabled:opacity-50 transition-colors"
-                >
-                  {changingRole ? "Updating..." : "Promote to Admin"}
-                </button>
-              ) : employee.role === "admin" ? (
-                <button
-                  onClick={() => handleRoleChange("employee")}
-                  disabled={changingRole}
-                  className="w-full px-3 py-2 text-xs font-medium bg-gray-50 text-gray-600 rounded-lg hover:bg-gray-100 disabled:opacity-50 transition-colors"
-                >
-                  {changingRole ? "Updating..." : "Demote to Employee"}
-                </button>
-              ) : null}
-            </div>
-
-            <div className="space-y-3">
-              <div>
-                <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">
-                  Phone
-                </p>
-                <p className="text-sm text-gray-900 font-mono">
-                  {employee.phone_number}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">
-                  Email
-                </p>
-                <form onSubmit={handleEmailSave} className="flex gap-2">
-                  <input
-                    type="email"
-                    value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
-                    placeholder="Email address"
-                    className="flex-1 px-3 py-2 text-sm text-gray-900 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-transparent"
-                  />
-                  <button
-                    type="submit"
-                    disabled={savingEmail}
-                    className="px-3 py-2 text-xs font-medium text-white bg-gray-900 rounded-lg hover:bg-gray-800 disabled:opacity-50"
-                  >
-                    {savingEmail ? "Saving..." : "Save"}
-                  </button>
-                </form>
-                {emailError && <p className="text-xs text-red-600 mt-1">{emailError}</p>}
-                {emailSuccess && <p className="text-xs text-green-600 mt-1">{emailSuccess}</p>}
-              </div>
-
-              <div>
-                <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">
-                  Joined
-                </p>
-                <p className="text-sm text-gray-900">
-                  {new Date(employee.created_at).toLocaleDateString("en-IN", {
-                    day: "numeric",
-                    month: "long",
-                    year: "numeric",
-                  })}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-xs text-gray-400 uppercase tracking-wider mb-1">
-                  Last Login
-                </p>
-                <p className="text-sm text-gray-900">
-                  {employee.last_login_at
-                    ? new Date(employee.last_login_at).toLocaleDateString(
-                        "en-IN",
-                        {
-                          day: "numeric",
-                          month: "long",
-                          year: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                        }
-                      )
-                    : "Never"}
-                </p>
-              </div>
-            </div>
-          </div>
-
-          {/* Credentials card */}
-          <div className="bg-white rounded-xl border border-gray-200 p-6">
-            <div className="flex items-center justify-between mb-4">
-              <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wider">
-                Login Credentials
-              </h3>
-              <button
-                onClick={() => setShowPassword(!showPassword)}
-                className="text-xs text-gray-500 hover:text-gray-900 transition-colors"
-              >
-                {showPassword ? "Hide" : "Show"}
-              </button>
-            </div>
-
-            {pwSuccess && (
-              <p className="text-xs text-green-600 bg-green-50 px-3 py-2 rounded-lg mb-3">
-                {pwSuccess}
-              </p>
-            )}
-
-            <div className="space-y-3">
-              <div>
-                <p className="text-xs text-gray-400 mb-1">Phone (Login)</p>
-                <p className="text-sm text-gray-900 font-mono bg-gray-50 px-3 py-2 rounded-lg">
-                  {employee.phone_number}
-                </p>
-              </div>
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <p className="text-xs text-gray-400">Password</p>
-                  {!editingPassword && (
-                    <button
-                      onClick={() => {
-                        setEditingPassword(true);
-                        setNewPassword("");
-                        setPwError("");
-                      }}
-                      className="text-xs text-gray-500 hover:text-gray-900 transition-colors"
-                    >
-                      Edit
+      <PageHeader
+        above={
+          <Link href="/panel/employees" className="inline-flex items-center gap-1 h-7 text-[13px] font-medium text-white/60 hover:text-white">
+            <ArrowLeft className="size-3.5" /> Employees
+          </Link>
+        }
+        icon={dispatch ? Truck : isAdmin ? ShieldCheck : BriefcaseBusiness}
+        title={name}
+        subtitle={
+          <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="inline-flex items-center gap-1 tabular-nums"><Phone className="size-3.5" /> {emp.phone_number}</span>
+            <span>{dispatch ? "Dispatch team" : isAdmin ? "Admin" : emp.staff_role ? emp.staff_role.name : "Employee"}</span>
+            <span>{emp.last_login_at ? `last logged in ${ago(emp.last_login_at)}` : "never logged in"}</span>
+          </span>
+        }
+        actions={
+          <>
+            <a href={`tel:${emp.phone_number}`} className={bandGhostBtn(false)}><Phone className="size-4" /> Call</a>
+            {!dispatch && (
+              <Popover align="right" width="w-64" button={({ toggle }) => (
+                <button type="button" onClick={toggle} aria-label="More" className={bandIconBtn(false)}><MoreHorizontal className="size-[18px]" /></button>
+              )}>
+                {({ close }) => (
+                  <div className="-m-1.5 text-[14px]">
+                    <button type="button" onClick={() => { close(); changeRole(isAdmin ? "employee" : "admin"); }}
+                      className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md hover:bg-gray-50 text-gray-800">
+                      {isAdmin ? <ShieldMinus className="size-4 text-gray-400" /> : <ShieldCheck className="size-4 text-gray-400" />}
+                      {isAdmin ? "Make an employee again" : "Make an admin…"}
                     </button>
-                  )}
-                </div>
-                {editingPassword ? (
-                  <div className="space-y-2">
-                    <input
-                      type="text"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      placeholder="Enter new password"
-                      autoFocus
-                      className="w-full px-3 py-2 text-sm text-gray-900 font-mono border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-gray-900 focus:border-transparent"
-                    />
-                    <PasswordRules password={newPassword} />
-                    {pwError && (
-                      <p className="text-xs text-red-600">{pwError}</p>
+                    {!isAdmin && (
+                      <button type="button" onClick={() => { close(); setDeleting(true); }}
+                        className="w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-red-600 hover:bg-red-50">
+                        <Trash2 className="size-4" /> Delete this employee…
+                      </button>
                     )}
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={handlePasswordSave}
-                        disabled={savingPassword}
-                        className="px-3 py-1.5 text-xs font-medium bg-gray-900 text-white rounded-lg hover:bg-gray-800 disabled:opacity-50 transition-colors"
-                      >
-                        {savingPassword ? "Saving..." : "Save"}
-                      </button>
-                      <button
-                        onClick={() => {
-                          setEditingPassword(false);
-                          setNewPassword("");
-                          setPwError("");
-                        }}
-                        className="px-3 py-1.5 text-xs font-medium text-gray-500 hover:text-gray-900 transition-colors"
-                      >
-                        Cancel
-                      </button>
-                    </div>
+                    <p className="px-2.5 pt-1 pb-1.5 text-[11px] text-gray-400 font-mono break-all">ID {emp.id}</p>
                   </div>
-                ) : (
-                  <p className="text-sm text-gray-900 font-mono bg-gray-50 px-3 py-2 rounded-lg">
-                    {showPassword
-                      ? employee.plain_password || "Not available"
-                      : "••••••••••••"}
-                  </p>
                 )}
+              </Popover>
+            )}
+          </>
+        }
+        tabs={TABS}
+        active={active}
+        onTab={setTab}
+      />
+
+      {active === "overview" && <Overview emp={emp} setEmp={setEmp} say={say} isAdmin={isAdmin} dispatch={dispatch} perms={perms} setTab={setTab} />}
+      {active === "permissions" && (
+        <PermissionsEditor key={perms.join(",")} employeeId={emp.id} employeeName={name} saved={perms} role={emp.staff_role || null} say={say}
+          onSaved={(list) => setEmp((e) => ({ ...e, permissions: list }))} onRole={(r) => setEmp((e) => ({ ...e, staff_role: r }))} />
+      )}
+      {active === "activity" && <Activity log={log} />}
+
+      {deleting && <DeleteEmployee emp={emp} name={name} onClose={() => setDeleting(false)} onDeleted={() => router.push("/panel/employees")} />}
+      <ConfirmDialog ask={ask} onClose={() => setAsk(null)} />
+      {toast}
+    </>
+  );
+}
+
+// ---- overview -------------------------------------------------------------------
+
+function Overview({ emp, setEmp, say, isAdmin, dispatch, perms, setTab }) {
+  return (
+    <div className="grid gap-5 lg:grid-cols-3 items-start">
+      <div className="lg:col-span-2 space-y-5">
+        <section className={cardCls}>
+          <h3 className="px-5 pt-4 pb-1 text-[15px] font-semibold text-gray-900">Details</h3>
+          <div className="divide-y divide-gray-100 px-5 pb-2">
+            <Row label="Phone"><span className="text-[14px] font-mono tabular-nums text-gray-900">{emp.phone_number}</span></Row>
+            <EmailRow emp={emp} setEmp={setEmp} say={say} />
+            <Row label="Role">
+              <span className="text-[14px] text-gray-900">{dispatch ? "Dispatch team: logs in to the MPPL Team app" : isAdmin ? "Admin: can see and do everything" : "Employee: what their permissions allow"}</span>
+            </Row>
+            <Row label="Joined"><span className="text-[14px] text-gray-900">{fmtDateLong(emp.created_at.slice(0, 10))}</span></Row>
+            <Row label="Last logged in"><span className="text-[14px] text-gray-900">{emp.last_login_at ? fmtWhen(emp.last_login_at) : "Never"}</span></Row>
+          </div>
+        </section>
+
+        {!isAdmin && !dispatch && (
+          <button type="button" onClick={() => setTab("permissions")} className={`${cardCls} w-full p-5 flex items-center gap-4 text-left hover:border-gray-300 hover:shadow-md transition`}>
+            <span className="size-10 rounded-xl bg-navy-900 text-gold-300 flex items-center justify-center"><SlidersHorizontal className="size-5" /></span>
+            <span className="flex-1">
+              <span className="block text-[15px] font-semibold text-gray-900">Permissions</span>
+              <span className="block text-[13px] text-gray-600">
+                {emp.staff_role ? <><b className="font-medium text-gray-900">{emp.staff_role.name}</b> role{perms.length ? ` + ${perms.length} of their own` : ""}. </> : perms.length ? `${perms.length} on. ` : "No role or permissions yet. "}
+                See and change what they can open and do.
+              </span>
+            </span>
+            <Pencil className="size-4 text-gray-400" />
+          </button>
+        )}
+        {dispatch && (
+          <section className={`${cardCls} p-5 text-[14px] text-gray-700`}>
+            The dispatch team logs in to the MPPL Team app to pack orders and add freight bills. Attendance and leave work as for everyone:
+            link them to their scanner employee in Attendance.
+          </section>
+        )}
+
+        {!isAdmin && !dispatch && <div className="[&>.mt-5]:mt-0"><AssignmentPanel mode="employee" userId={emp.id} /></div>}
+        <div className={`${cardCls} p-5`}><UserMeetingsRequests userId={emp.id} /></div>
+      </div>
+
+      <Login emp={emp} setEmp={setEmp} say={say} />
+    </div>
+  );
+}
+
+function Row({ label, hint, children }) {
+  return (
+    <div className="py-3 grid sm:grid-cols-[9rem_minmax(0,1fr)] gap-x-4 gap-y-1 items-start">
+      <div className="text-[13px] font-medium text-gray-500 pt-0.5">{label}</div>
+      <div>
+        {children}
+        {hint && <p className="text-[12px] text-gray-500 mt-1">{hint}</p>}
+      </div>
+    </div>
+  );
+}
+
+function EmailRow({ emp, setEmp, say }) {
+  const [editing, setEditing] = useState(false);
+  const [v, setV] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await apiFetch(`/admin/employees/${emp.id}/email`, { method: "PUT", body: JSON.stringify({ email: v.trim() }) });
+      setEmp((e) => ({ ...e, email: v.trim() || null }));
+      setEditing(false);
+      say("Email saved.");
+    } catch (e) {
+      say(e.message || "Could not save it", true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Row label="Email">
+      {editing ? (
+        <div className="space-y-2">
+          <input value={v} onChange={(e) => setV(e.target.value)} type="email" autoFocus className={inputCls}
+            onKeyDown={(e) => { if (e.key === "Enter") save(); if (e.key === "Escape") setEditing(false); }} />
+          <div className="flex gap-2">
+            <Btn size="sm" variant="primary" icon={Check} busy={busy} onClick={save}>Save</Btn>
+            <Btn size="sm" variant="ghost" onClick={() => setEditing(false)}>Cancel</Btn>
+          </div>
+        </div>
+      ) : (
+        <div className="group flex items-center justify-between gap-3">
+          <span className={`text-[14px] ${emp.email ? "text-gray-900" : "text-gray-400"}`}>{emp.email || "Not set"}</span>
+          <button type="button" onClick={() => { setV(emp.email || ""); setEditing(true); }} aria-label="Change email"
+            className="p-1.5 -m-1 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100">
+            <Pencil className="size-4" />
+          </button>
+        </div>
+      )}
+    </Row>
+  );
+}
+
+function Login({ emp, setEmp, say }) {
+  const [show, setShow] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [pw, setPw] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await apiFetch(`/admin/employees/${emp.id}/password`, { method: "PUT", body: JSON.stringify({ password: pw }) });
+      setEmp((e) => ({ ...e, plain_password: pw }));
+      setEditing(false);
+      setPw("");
+      say("Password changed.");
+    } catch (e) {
+      say(e.message || "Could not change it", true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section className={`${cardCls} p-5`}>
+      <h3 className="text-[15px] font-semibold text-gray-900 flex items-center gap-2"><KeyRound className="size-4 text-gray-400" /> Login</h3>
+      <dl className="mt-3 space-y-3">
+        <div>
+          <dt className="text-[12px] font-medium text-gray-500">Phone</dt>
+          <dd className="text-[15px] font-mono tabular-nums text-gray-900">{emp.phone_number}</dd>
+        </div>
+        <div>
+          <dt className="text-[12px] font-medium text-gray-500">Password</dt>
+          {editing ? (
+            <dd className="mt-1 space-y-2">
+              <input value={pw} onChange={(e) => setPw(e.target.value)} autoFocus placeholder="New password" className={`${inputCls} font-mono`} />
+              <PasswordRules password={pw} />
+              <div className="flex gap-2">
+                <Btn size="sm" variant="primary" busy={busy} disabled={!isPasswordValid(pw)} onClick={save}>Save</Btn>
+                <Btn size="sm" variant="ghost" onClick={() => { setEditing(false); setPw(""); }}>Cancel</Btn>
               </div>
-            </div>
-          </div>
-
-          {/* ID */}
-          <div className="px-1">
-            <p className="text-[10px] text-gray-400 font-mono">
-              ID: {employee.id}
-            </p>
-          </div>
-
-          {/* Delete — admins can't be deleted from this page (demote first) */}
-          {employee.role === "employee" && (
-            <div className="bg-white rounded-xl border border-red-200 p-6">
-              <h3 className="text-sm font-semibold text-red-700 uppercase tracking-wider mb-2">
-                Danger Zone
-              </h3>
-              <p className="text-xs text-gray-500 mb-4">
-                Permanently delete this employee and all associated data. This action cannot be undone.
-              </p>
-              <button
-                onClick={handleDelete}
-                disabled={deleting}
-                className="px-4 py-2 text-sm font-medium bg-red-600 text-white rounded-lg hover:bg-red-700 disabled:opacity-50 transition-colors"
-              >
-                {deleting ? "Deleting..." : "Delete Employee"}
-              </button>
-            </div>
+            </dd>
+          ) : (
+            <dd className="flex items-center justify-between gap-2">
+              <span className="text-[15px] font-mono text-gray-900">{show ? emp.plain_password || "Not available" : "••••••••••"}</span>
+              <span className="flex gap-0.5">
+                <button type="button" onClick={() => setShow(!show)} aria-label={show ? "Hide password" : "Show password"} className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100">
+                  {show ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                </button>
+                <button type="button" onClick={() => setEditing(true)} aria-label="Change password" className="p-1.5 rounded-lg text-gray-400 hover:text-gray-900 hover:bg-gray-100">
+                  <Pencil className="size-4" />
+                </button>
+              </span>
+            </dd>
           )}
         </div>
+      </dl>
+    </section>
+  );
+}
 
-        {/* Right column — permissions (employees only; admins have full access already) */}
-        <div className="lg:col-span-2 min-w-0">
-          {employee.staff_group === "dispatch" && (
-            <div className="bg-white rounded-xl border border-gray-200 p-6">
-              <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wider mb-2">Dispatch team</h3>
-              <p className="text-sm text-gray-600">
-                This login can view products only — no editing and no other features for now. Attendance and leave work the same
-                as for employees: link it to their scanner employee in Attendance.
-              </p>
-            </div>
-          )}
-          {employee.role === "employee" && employee.staff_group !== "dispatch" && (
-            <div className="bg-white rounded-xl border border-gray-200 p-6">
-              <div className="flex items-center justify-between mb-5">
-                <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wider">
-                  Permissions
-                </h3>
-                {permSuccess && (
-                  <span className="text-xs text-green-600 bg-green-50 px-2 py-1 rounded-lg">
-                    {permSuccess}
-                  </span>
-                )}
-              </div>
+// ---- activity -------------------------------------------------------------------
 
-              {/* Current permission badges */}
-              <div className="flex flex-wrap items-center gap-2 mb-5">
-                {(employee.permissions || []).length === 0 ? (
-                  <span className="text-xs text-gray-400 italic">
-                    No permissions assigned
-                  </span>
-                ) : (
-                  (employee.permissions || []).map((p) => (
-                    <span
-                      key={p}
-                      className="inline-flex items-center px-2.5 py-1 text-xs font-medium rounded-md bg-blue-50 text-blue-700"
-                    >
-                      {allPermissions.find((perm) => perm.key === p)?.label || p}
-                    </span>
-                  ))
-                )}
-              </div>
+function Activity({ log }) {
+  return (
+    <section className={`${cardCls} max-w-3xl overflow-hidden`}>
+      <header className="px-5 pt-4 pb-2">
+        <h3 className="text-[15px] font-semibold text-gray-900">What they did lately</h3>
+        <p className="text-[13px] text-gray-500">Deletes, logins and permissions changed, and product and partner edits. Not every click.</p>
+      </header>
+      {log == null ? (
+        <div className="mx-5 mb-5 h-24 rounded-lg bg-gray-50 animate-pulse" />
+      ) : log.length === 0 ? (
+        <Empty icon={History} title="Nothing recorded yet" />
+      ) : (
+        <ol className="divide-y divide-gray-100 border-t border-gray-100">
+          {log.map((e) => (
+            <li key={e.id} className="px-5 py-2.5 flex items-start justify-between gap-4">
+              <span className="text-[14px] text-gray-800">{e.description}</span>
+              <span className="text-[12px] text-gray-500 whitespace-nowrap" title={fmtWhen(e.created_at)}>{ago(e.created_at)}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
 
-              {/* Permission checkboxes — grouped by panel so the
-                  view/edit/delete split per panel doesn't turn into an
-                  unreadable wall of ~45 flat checkboxes. */}
-              <div className="space-y-5">
-                {Object.entries(
-                  allPermissions.reduce((groups, perm) => {
-                    const g = perm.group || "Other";
-                    (groups[g] = groups[g] || []).push(perm);
-                    return groups;
-                  }, {})
-                ).map(([groupName, perms]) => (
-                  <div key={groupName}>
-                    <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-2">
-                      {groupName}
-                    </p>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
-                      {perms.map((perm) => (
-                        <label
-                          key={perm.key}
-                          className="flex items-center gap-3 p-3 rounded-lg border border-gray-200 hover:bg-gray-50 cursor-pointer transition-colors min-w-0"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={permState[perm.key] || false}
-                            onChange={(e) =>
-                              setPermState({
-                                ...permState,
-                                [perm.key]: e.target.checked,
-                              })
-                            }
-                            className="w-4 h-4 flex-shrink-0 rounded border-gray-300 text-gray-900 focus:ring-gray-900"
-                          />
-                          <div className="min-w-0">
-                            <p className="text-sm font-medium text-gray-900 break-words">
-                              {perm.label}
-                            </p>
-                            <p className="text-xs text-gray-500 break-words">{perm.desc}</p>
-                          </div>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
+// ---- delete ---------------------------------------------------------------------
 
-              <div className="mt-5 flex justify-end">
-                <button
-                  onClick={handleSavePermissions}
-                  disabled={savingPerms}
-                  className="px-5 py-2 text-sm font-medium bg-gray-900 text-white rounded-lg hover:bg-gray-800 disabled:opacity-50 transition-colors"
-                >
-                  {savingPerms ? "Saving..." : "Save Permissions"}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Recent activity — not exhaustive, only higher-signal actions
-              (deletes, credential/permission changes, product/partner
-              edits) are recorded. */}
-          <div className="bg-white rounded-xl border border-gray-200 p-6">
-            <h3 className="text-sm font-semibold text-gray-700 uppercase tracking-wider mb-4">
-              Recent Activity
-            </h3>
-            {auditLog.length === 0 ? (
-              <p className="text-sm text-gray-400">No recorded actions yet</p>
-            ) : (
-              <div className="space-y-3">
-                {auditLog.map((entry) => (
-                  <div key={entry.id} className="flex items-start justify-between gap-4 text-sm">
-                    <p className="text-gray-700">{entry.description}</p>
-                    <p className="text-xs text-gray-400 whitespace-nowrap flex-shrink-0">
-                      {new Date(entry.created_at).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" })}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            )}
+// asks for the word "delete" typed out, so it can't happen by a stray click
+function DeleteEmployee({ emp, name, onClose, onDeleted }) {
+  const [word, setWord] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const ok = word.trim().toLowerCase() === "delete";
+  const go = async () => {
+    if (!ok) return;
+    setBusy(true);
+    setErr("");
+    try {
+      await apiFetch(`/admin/employees/${emp.id}`, { method: "DELETE" });
+      onDeleted();
+    } catch (e) {
+      setErr(e.message || "Could not delete the employee");
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-navy-950/50" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
+      <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl p-5">
+        <div className="flex items-start gap-3">
+          <span className="size-10 shrink-0 rounded-full bg-red-50 text-red-600 flex items-center justify-center"><TriangleAlert className="size-5" /></span>
+          <div className="min-w-0">
+            <h3 className="text-[17px] font-semibold text-gray-900">Delete {name}?</h3>
+            <p className="text-[14px] text-gray-600 mt-1">Their login and everything linked to it are deleted for good. They can&apos;t log in again, and this can&apos;t be undone.</p>
           </div>
-
-          <UserMeetingsRequests userId={employee.id} />
-          {employee.role === "employee" && employee.staff_group !== "dispatch" && (
-            <AssignmentPanel mode="employee" userId={employee.id} />
-          )}
+        </div>
+        <label className="block mt-4">
+          <span className="block text-[13px] text-gray-700 mb-1.5">Type <span className="font-mono font-semibold text-red-600">delete</span> to confirm</span>
+          <input value={word} onChange={(e) => setWord(e.target.value)} autoFocus autoComplete="off" spellCheck={false} placeholder="delete"
+            onKeyDown={(e) => { if (e.key === "Enter") go(); if (e.key === "Escape" && !busy) onClose(); }}
+            className={`${inputCls} font-mono ${ok ? "!border-red-400" : ""}`} />
+        </label>
+        {err && <p className="mt-2 text-[13px] text-red-600">{err}</p>}
+        <div className="mt-5 flex justify-end gap-2">
+          <Btn onClick={onClose} disabled={busy}>Keep them</Btn>
+          <button type="button" onClick={go} disabled={!ok || busy}
+            className="h-10 inline-flex items-center gap-2 px-4 rounded-lg text-[14px] font-semibold bg-red-600 text-white hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed">
+            <Trash2 className="size-4" /> {busy ? "Deleting…" : "Delete employee"}
+          </button>
         </div>
       </div>
-    </>
+    </div>
   );
 }
