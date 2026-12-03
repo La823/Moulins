@@ -97,6 +97,10 @@ var ValidPermissions = []PermissionDef{
 	// Bank Statements (the daily HDFC statements read from email)
 	{Key: "bank_statements_view", Label: "Bank Statements (View)", Desc: "See the daily HDFC bank statements, their transactions and the original statement page", Group: "Finance"},
 
+	// Cheques (pay suppliers: to pay, the print queue, the register, the cheque book)
+	{Key: "cheques_view", Label: "Cheques (View)", Desc: "See what we owe suppliers, every cheque, the cheque book, debit notes and the Marg ledger", Group: "Finance"},
+	{Key: "cheques_edit", Label: "Cheques (Edit)", Desc: "Make, print, number and cancel cheques; add remarks and debit notes; set suppliers' credit days and Marg links", Group: "Finance"},
+
 	// Purchase Orders
 	{Key: "purchase_orders_view", Label: "Purchase Orders (View)", Desc: "View purchase orders", Group: "Finance"},
 	{Key: "purchase_orders_edit", Label: "Purchase Orders (Edit)", Desc: "Create and edit purchase orders", Group: "Finance"},

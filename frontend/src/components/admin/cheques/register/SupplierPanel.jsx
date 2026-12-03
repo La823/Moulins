@@ -16,6 +16,7 @@ import MargLedgerPanel from "@/components/admin/MargLedgerPanel";
 import { Btn, Money, PAY_STATES, PayStateBadge, Popover, billPayState } from "@/components/admin/cheques/ui";
 import { fmtDate, inr } from "@/lib/format";
 import { DebitNoteButton, DebitNoteForm, RemarksButton, billState, notesLeft } from "./BillExtras";
+import { useChequeEdit } from "../access";
 import OwedTab from "./OwedTab";
 
 const NOTE_STATUS = {
@@ -148,6 +149,7 @@ function Stat({ label, icon: Icon, v, tone = "" }) {
 }
 
 function BillsTab({ p, say, after }) {
+  const canEdit = useChequeEdit();
   const [show, setShow] = useState("open");
   const bills = p.bills.filter((b) => (show === "open" ? b.remaining > 0.5 || b.payments.some((x) => x.status === "queued") : true));
   return (
@@ -210,8 +212,8 @@ function BillsTab({ p, say, after }) {
                       </div>
                     )}
                     <div className="mt-1 flex justify-end gap-0.5">
-                      <RemarksButton b={b} say={say} onChanged={after} />
-                      {(b.remaining > 0.5 || (b.marg_based && b.owed > 0.5)) && !covered && <DebitNoteButton b={b} say={say} onDone={after} />}
+                      <RemarksButton b={b} say={say} onChanged={after} readOnly={!canEdit} />
+                      {canEdit && (b.remaining > 0.5 || (b.marg_based && b.owed > 0.5)) && !covered && <DebitNoteButton b={b} say={say} onDone={after} />}
                     </div>
                   </div>
                 </div>
@@ -225,6 +227,7 @@ function BillsTab({ p, say, after }) {
 }
 
 function NotesTab({ p, say, after }) {
+  const canEdit = useChequeEdit();
   const [adding, setAdding] = useState(false);
   // Marg's notes not yet tied to one made here: what an app note can be linked to
   const free = p.marg_notes.filter((m) => !m.linked_app_note);
@@ -233,7 +236,7 @@ function NotesTab({ p, say, after }) {
       <section>
         <div className="flex items-center justify-between mb-2">
           <h4 className="text-[14px] font-semibold text-gray-900">Made here</h4>
-          <Btn size="sm" icon={Plus} onClick={() => setAdding((a) => !a)}>{adding ? "Close" : "New debit note"}</Btn>
+          {canEdit && <Btn size="sm" icon={Plus} onClick={() => setAdding((a) => !a)}>{adding ? "Close" : "New debit note"}</Btn>}
         </div>
         {adding && (
           <div className="rounded-2xl bg-white border border-stone-200 p-4 mb-3">
@@ -261,7 +264,7 @@ function NotesTab({ p, say, after }) {
                         {n.used > 0.5 && <> · taken off cheques: {inr(n.used)}</>}
                       </div>
                     </div>
-                    {n.status === "open" && (
+                    {canEdit && n.status === "open" && (
                       <div className="flex flex-col items-end gap-1 shrink-0">
                         <LinkToMarg note={n} free={free} match={match} say={say} after={after} />
                         <CancelNote note={n} say={say} after={after} />

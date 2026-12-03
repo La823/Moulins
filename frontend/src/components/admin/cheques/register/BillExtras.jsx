@@ -31,7 +31,7 @@ export function billState(b, billPayState) {
 // ---- remarks ------------------------------------------------------------------
 
 // The bubble on a bill: how many remarks; opens the thread and a box to add one.
-export function RemarksButton({ b, say, onChanged, align = "right" }) {
+export function RemarksButton({ b, say, onChanged, align = "right", readOnly = false }) {
   const [list, setList] = useState(b.remarks || []);
   const [src, setSrc] = useState(b.remarks);
   if (src !== b.remarks) {
@@ -39,6 +39,7 @@ export function RemarksButton({ b, say, onChanged, align = "right" }) {
     setList(b.remarks || []);
   }
   const n = list.length;
+  if (readOnly && !n) return null; // nothing to read, and no adding
   return (
     <Popover align={align} width="w-80" button={({ toggle, open }) => (
       <button type="button" onClick={toggle} title={n ? `${n} remark${n === 1 ? "" : "s"}` : "Add a remark"}
@@ -48,12 +49,12 @@ export function RemarksButton({ b, say, onChanged, align = "right" }) {
         <MessageSquare className="size-3.5" />{n > 0 && <span className="tabular-nums">{n}</span>}
       </button>
     )}>
-      <RemarkThread invoiceKey={b.invoice_key} list={list} setList={setList} say={say} onChanged={onChanged} />
+      <RemarkThread invoiceKey={b.invoice_key} list={list} setList={setList} say={say} onChanged={onChanged} readOnly={readOnly} />
     </Popover>
   );
 }
 
-export function RemarkThread({ invoiceKey, list, setList, say, onChanged }) {
+export function RemarkThread({ invoiceKey, list, setList, say, onChanged, readOnly = false }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const add = async () => {
@@ -89,19 +90,21 @@ export function RemarkThread({ invoiceKey, list, setList, say, onChanged }) {
             <p className="text-[13px] text-gray-800 whitespace-pre-wrap break-words">{r.note}</p>
             <div className="mt-1 flex items-center justify-between text-[11px] text-gray-500">
               <span>{r.by || "Someone"} · {ago(r.created_at)}</span>
-              <button type="button" onClick={() => remove(r)} className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-red-600" aria-label="Delete remark">
+              {!readOnly && <button type="button" onClick={() => remove(r)} className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-red-600" aria-label="Delete remark">
                 <Trash2 className="size-3.5" />
-              </button>
+              </button>}
             </div>
           </div>
         ))}
       </div>
+      {!readOnly && <>
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} placeholder="Write a remark…"
         onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) add(); }}
         className={`${inputCls} h-auto py-2 text-[13px]`} />
       <div className="mt-2 flex justify-end">
         <Btn size="sm" variant="primary" busy={busy} disabled={!text.trim()} onClick={add}>Add remark</Btn>
       </div>
+      </>}
     </div>
   );
 }

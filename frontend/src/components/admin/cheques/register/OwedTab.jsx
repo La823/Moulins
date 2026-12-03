@@ -11,12 +11,14 @@
 import { useEffect, useState } from "react";
 import { CircleAlert, CircleCheck, Hourglass, Plus } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { useChequeEdit } from "../access";
 import { Btn, LedgerSource, Money } from "@/components/admin/cheques/ui";
 import { fmtDate, inr, today } from "@/lib/format";
 
 const WHY = { queued: "in the print queue", not_in_marg: "given, not in Marg yet", dated_later: "dated after today" };
 
 export default function OwedTab({ supplierKey, say, after, reload }) {
+  const canEdit = useChequeEdit();
   const [o, setO] = useState(null);
   const [failed, setFailed] = useState("");
   const [making, setMaking] = useState("");
@@ -155,7 +157,7 @@ export default function OwedTab({ supplierKey, say, after, reload }) {
                     </td>
                     <td className="px-4 py-2 text-right whitespace-nowrap">
                       <Money v={b.to_pay} strong className="text-gray-900" />
-                      {b.to_pay > 0.5 && !queued && (
+                      {canEdit && b.to_pay > 0.5 && !queued && (
                         <div className="mt-1">
                           <Btn size="sm" icon={Plus} busy={making === b.invoice_key} disabled={!!making} onClick={() => pay(b)}
                             title={`A cheque for ${inr(b.to_pay)}, dated ${b.due ? "today" : fmtDate(b.due_on)}, into the print queue`}>

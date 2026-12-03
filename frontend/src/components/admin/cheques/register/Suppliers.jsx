@@ -6,11 +6,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Factory, Link2, Pencil, TriangleAlert, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { useChequeEdit } from "../access";
 import Loader from "@/components/Loader";
 import { forgetManufacturers } from "@/components/admin/cheques/ManufacturerPicker";
 import { Btn, Empty, InfoTip, SearchBox, cardCls, inputCls, thCls } from "@/components/admin/cheques/ui";
 
 export default function SuppliersTab({ say }) {
+  const canEdit = useChequeEdit();
   const [list, setList] = useState(null);
   const [q, setQ] = useState("");
   const [flaggedOnly, setFlaggedOnly] = useState(false);
@@ -87,13 +89,13 @@ export default function SuppliersTab({ say }) {
                         <span className="text-[12px] text-gray-500 tabular-nums mr-1.5">{p.party_code}</span>{p.name}{p.city ? <span className="text-gray-500"> · {p.city}</span> : ""}
                       </div>
                     ))}
-                    <button type="button" onClick={() => setLinking(s)} className="mt-1 inline-flex items-center gap-1 text-[13px] text-indigo-700 hover:text-indigo-900 font-medium">
+                    {canEdit && <button type="button" onClick={() => setLinking(s)} className="mt-1 inline-flex items-center gap-1 text-[13px] text-indigo-700 hover:text-indigo-900 font-medium">
                       {s.marg_parties.length ? <><Pencil className="size-3.5" /> Change</> : <><Link2 className="size-3.5" /> Link Marg party</>}
-                    </button>
+                    </button>}
                   </td>
                   <td className="px-4 py-3 text-right text-gray-600 tabular-nums">{s.invoices}</td>
                   <td className="px-4 py-3 whitespace-nowrap">
-                    <div className="inline-flex items-center rounded-lg border border-gray-300 bg-white focus-within:ring-4 focus-within:ring-indigo-100 focus-within:border-indigo-500">
+                    {!canEdit ? <span className="text-gray-900 tabular-nums">{s.credit_days ?? 60} days</span> : <div className="inline-flex items-center rounded-lg border border-gray-300 bg-white focus-within:ring-4 focus-within:ring-indigo-100 focus-within:border-indigo-500">
                       <input
                         defaultValue={s.credit_days ?? ""}
                         onBlur={(e) => save(s, e.target.value)}
@@ -103,7 +105,7 @@ export default function SuppliersTab({ say }) {
                         className="w-14 h-9 px-2 bg-transparent text-right text-[14px] tabular-nums focus:outline-none placeholder:text-gray-300"
                       />
                       <span className="pr-2.5 text-[13px] text-gray-500">days</span>
-                    </div>
+                    </div>}
                   </td>
                 </tr>
               ))}

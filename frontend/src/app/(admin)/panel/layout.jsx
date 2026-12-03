@@ -185,7 +185,7 @@ const NAV_ITEMS = [
   { label: "Analysis", href: "/panel/marg-analysis", permission: ["marg_analysis_view", "marg_bills_view", "freight_bills_view"], icon: ICONS.analysis },
   // Government websites' notices (CDSCO, CBIC GST, GST Council, DoP), for every admin and staff member.
   { label: "Official Updates", href: "/panel/official-updates", icon: ICONS.learning },
-  { label: "Cheque Register", href: "/panel/cheque-register", adminOnly: true, icon: ICONS.orders },
+  { label: "Cheque Register", href: "/panel/cheque-register", permission: ["cheques_view", "cheques_edit"], icon: ICONS.orders },
   { label: "Bank Statements", href: "/panel/bank-statements", permission: "bank_statements_view", icon: ICONS.payments },
   { label: "AI Usage", href: "/panel/ai-usage", adminOnly: true, icon: ICONS.analysis },
   { label: "App Versions", href: "/panel/app-versions", adminOnly: true, icon: ICONS.analysis },

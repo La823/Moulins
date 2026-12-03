@@ -2,6 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import PageHeader, { bandBtn, bandIconBtn } from "@/components/admin/ui/PageHeader";
+import { useChequeEdit } from "./access";
 import { CalendarRange, Factory, FileMinus, Landmark, Layers, ListOrdered, PenLine, Settings2, Wallet } from "lucide-react";
 
 // One header for the two cheque pages, so they read as one place:
@@ -36,6 +37,7 @@ export function setTabInUrl(tab) {
 
 export default function ChequesNav({ here, active, onTab, queueCount, actions, aside }) {
   const router = useRouter();
+  const canEdit = useChequeEdit();
   const go = (k) => {
     if (PAGE_OF[k] === here) onTab(k);
     else router.push(`${PAGE_OF[k]}?tab=${k}`);
@@ -48,15 +50,20 @@ export default function ChequesNav({ here, active, onTab, queueCount, actions, a
       actions={
         <>
           {actions}
+          {canEdit && (
+          <>
           <button type="button" onClick={() => go("write")} className={bandBtn(active === "write")}>
             <PenLine className="size-4" /> Write cheque
           </button>
           <button type="button" onClick={() => go("layout")} title="Bank layouts & printer setup" aria-label="Bank layouts & printer setup" className={bandIconBtn(active === "layout")}>
             <Settings2 className="size-[18px]" />
           </button>
+          </>
+          )}
         </>
       }
-      tabs={TABS.map((t) => ({ ...t, count: t.k === "queue" ? queueCount : 0 }))}
+      // the print queue is for printing: only for those who can make cheques
+      tabs={TABS.filter((t) => canEdit || t.k !== "queue").map((t) => ({ ...t, count: t.k === "queue" ? queueCount : 0 }))}
       active={active}
       onTab={go}
       aside={aside}

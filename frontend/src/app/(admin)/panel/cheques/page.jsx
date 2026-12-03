@@ -15,6 +15,8 @@ import Loader from "@/components/Loader";
 import BankCounter from "@/components/admin/cheques/BankCounter";
 import ChequeView from "@/components/admin/cheques/ChequeView";
 import ChequesNav, { setTabInUrl, tabFromUrl } from "@/components/admin/cheques/ChequesNav";
+import { useChequeEdit } from "@/components/admin/cheques/access";
+import { Lock } from "lucide-react";
 import WarpModal from "@/components/admin/cheques/WarpModal";
 import InvoicePicker, { BATCH_KEY, OPEN_BATCH_KEY, PAY_KEY, linksTotal, outstanding, toLinks } from "@/components/admin/cheques/InvoicePicker";
 import ManufacturerPicker from "@/components/admin/cheques/ManufacturerPicker";
@@ -110,7 +112,25 @@ const writeStore = (k, v) => {
   } catch {}
 };
 
+// Writing, printing and the bank layouts need cheques_edit; someone who can
+// only see cheques gets a note and the other tabs.
 export default function ChequesPage() {
+  const canEdit = useChequeEdit();
+  if (!canEdit)
+    return (
+      <>
+        <ChequesNav here="/panel/cheques" active="" onTab={() => {}} />
+        <div className="bg-white rounded-2xl border border-stone-200">
+          <Empty icon={Lock} title="Writing and printing cheques needs Cheques (Edit)">
+            You can see what we owe, every cheque and the cheque book in the other tabs.
+          </Empty>
+        </div>
+      </>
+    );
+  return <ChequesWriter />;
+}
+
+function ChequesWriter() {
   const [profiles, setProfiles] = useState(null);
   const [error, setError] = useState("");
   const [activeId, setActiveId] = useState(null);

@@ -24,6 +24,7 @@ import {
 import { addDays, fmtDate, fmtDateLong, inr, today } from "@/lib/chequeFormat";
 import { SumBadge } from "./Accounts";
 import { DebitNoteButton, RemarksButton, billState, notesLeft } from "./BillExtras";
+import { useChequeEdit } from "../access";
 import SupplierPanel from "./SupplierPanel";
 
 export const NO_FILTERS = { supplier: "", from: "", to: "", due: "", min: "", max: "", pay: "", bank: "" };
@@ -69,6 +70,7 @@ export default function ToPayTab({ view, setView, intent, counter, openCounter, 
 
 // The date before which Marg bills count as settled, and a switch to show them anyway.
 function SettledBefore({ from, older, setOlder, say, onSaved }) {
+  const canEdit = useChequeEdit();
   const [edit, setEdit] = useState("");
   const save = async (close) => {
     try {
@@ -97,7 +99,7 @@ function SettledBefore({ from, older, setOlder, say, onSaved }) {
           <p className="text-[13px] text-gray-600 mb-3">Bills dated before this are treated as settled and left out of To pay.</p>
           <div className="flex gap-2">
             <input type="date" value={edit} onChange={(e) => setEdit(e.target.value)} className={`${smallInputCls} flex-1`} />
-            <Btn size="sm" variant="primary" onClick={() => save(close)} disabled={!edit || edit === from}>Save</Btn>
+            {canEdit && <Btn size="sm" variant="primary" onClick={() => save(close)} disabled={!edit || edit === from}>Save</Btn>}
           </div>
           <label className="flex items-center gap-2 mt-3 text-[13px] text-gray-700 cursor-pointer select-none">
             <input type="checkbox" checked={older} onChange={(e) => setOlder(e.target.checked)} className="size-4 accent-navy-900" />
@@ -160,6 +162,7 @@ function sortBills(list, { key, dir }) {
 }
 
 function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, openCounter, say, changed, refresh, onOpen, onSupplier }) {
+  const canEdit = useChequeEdit();
   const [data, setData] = useState(null);
   const [show, setShow] = useState(intent.show ?? "unpaid");
   const [making, setMaking] = useState(""); // invoice_key of the cheque being made
@@ -558,11 +561,11 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                           </button>
                         ))}
                         <div className="flex items-center gap-0.5">
-                          {open && !covered && <DebitNoteButton b={b} say={say} onDone={changed} />}
-                          <RemarksButton b={b} say={say} onChanged={changed} />
+                          {canEdit && open && !covered && <DebitNoteButton b={b} say={say} onDone={changed} />}
+                          <RemarksButton b={b} say={say} onChanged={changed} readOnly={!canEdit} />
                         </div>
                         {covered && b.payments.length === 0 && <span className="text-[12px] text-emerald-700">No cheque needed</span>}
-                        {((open && !covered) || b.payments.some((x) => x.status === "queued" && !x.cheque_no)) && (
+                        {canEdit && ((open && !covered) || b.payments.some((x) => x.status === "queued" && !x.cheque_no)) && (
                           <div className="flex items-center gap-1">
                             <Btn
                               size="sm" icon={Plus} busy={making === b.invoice_key} disabled={!!making && making !== b.invoice_key}
@@ -602,6 +605,7 @@ function FilterRow({ label, children }) {
 
 function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, refresh, onRecord, onOpenAccount, onSupplier }) {
   const router = useRouter();
+  const canEdit = useChequeEdit();
   const [data, setData] = useState(null);
   // ticked invoices and notes, across any number of suppliers (invoice keys are unique)
   const [picked, setPicked] = useState({});
@@ -707,7 +711,7 @@ function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, re
   return (
     <div className="pb-24">
       {(dues.length > 0 || data.queue.length > 0) && (
-        <Schedule dues={dues} now={now} queue={data.queue} busy={queueing} onCheque={(s, sel, upto) => setAsk({ s, sel, upto })} />
+        <Schedule dues={dues} now={now} queue={data.queue} busy={queueing} onCheque={canEdit ? (s, sel, upto) => setAsk({ s, sel, upto }) : null} />
       )}
 
       {dues.length === 0 ? (
@@ -808,7 +812,7 @@ function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, re
         </div>
       )}
 
-      {groups.length > 0 && (
+      {canEdit && groups.length > 0 && (
         <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,760px)] flex flex-wrap items-center gap-2 bg-navy-900 text-white rounded-2xl shadow-2xl shadow-navy-950/30 pl-5 pr-2 py-2">
           <div className="text-[14px] mr-auto py-1">
             <span className="font-semibold">{one ? one.s.name : `${groups.length} suppliers`}</span>
@@ -873,7 +877,9 @@ function Schedule({ dues, now, queue, busy, onCheque }) {
   // bills due up to column i (all of them with i = null), plus the notes
   const pick = (s, i) => [...s.invoices.filter((v) => i === null || colOf(v) <= i), ...s.notes];
   const cell = (s, i, v) =>
-    v > 0.5 ? (
+    v > 0.5 && !onCheque ? (
+      <span className={`tabular-nums ${i === 0 ? "text-red-600 font-medium" : "text-gray-900"}`}>{inr(v)}</span>
+    ) : v > 0.5 ? (
       <button
         type="button"
         onClick={() => onCheque(s, pick(s, i), i === null ? "all bills" : i === 0 ? "overdue bills" : `bills due within ${cols[i].label}`)}

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { CalendarDays, Clock, Layers, Scale, Settings2, TriangleAlert, Wallet } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import BankCounter from "@/components/admin/cheques/BankCounter";
+import { useChequeEdit } from "@/components/admin/cheques/access";
 import ChequesNav, { setTabInUrl, tabFromUrl } from "@/components/admin/cheques/ChequesNav";
 import { Segmented, StatCard, cardCls, useToast } from "@/components/admin/cheques/ui";
 import ToPayTab from "@/components/admin/cheques/register/ToPay";
@@ -28,6 +29,7 @@ import { inrShort } from "@/lib/chequeFormat";
 const TABS = ["topay", "payments", "suppliers", "months", "notes", "book"];
 
 export default function ChequeRegisterPage() {
+  const canEdit = useChequeEdit();
   const router = useRouter();
   // the tab in the address (old links: ?tab=bills / dues); To pay opens on
   // the bill list
@@ -90,7 +92,7 @@ export default function ChequeRegisterPage() {
     <>
       <ChequesNav
         here="/panel/cheque-register" active={tab} onTab={setTab} queueCount={stats?.queue_count}
-        aside={<BankCounter counter={counter} edit={counterEdit} setEdit={setCounterEdit} setCounter={setCounter} say={say} onOpen={(id) => setEditing({ id })} />}
+        aside={canEdit ? <BankCounter counter={counter} edit={counterEdit} setEdit={setCounterEdit} setCounter={setCounter} say={say} onOpen={(id) => setEditing({ id })} /> : null}
       />
 
       {(tab === "topay" || tab === "payments") && (

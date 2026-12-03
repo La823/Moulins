@@ -13,6 +13,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { Ban, ChevronDown, ChevronRight, CircleAlert, Copy, Factory, Plus, Receipt, UserRound } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { useChequeEdit } from "../access";
 import { Btn, Empty, Money, Popover, SearchBox, Segmented, StatusBadge, cardCls, inputCls, thCls } from "@/components/admin/cheques/ui";
 import { fmtDate } from "@/lib/format";
 import Loader from "@/components/Loader";
@@ -214,14 +215,15 @@ function GapRows({ r, open, onToggle, bank, say, onRecord, onSaved }) {
 }
 
 function MissingRow({ n, bank, say, onRecord, onSaved }) {
+  const canEdit = useChequeEdit();
   return (
     <tr className="bg-amber-50/30">
       <td className="px-4 py-2 tabular-nums font-medium text-amber-900">{n}</td>
       <td colSpan={3} className="px-4 py-2 text-[13px] text-amber-800">Not in the register</td>
       <td className="px-4 py-2">
-        <Popover align="right" width="w-80" button={({ toggle }) => <Btn size="sm" icon={Plus} onClick={toggle}>Add details</Btn>}>
+        {canEdit && <Popover align="right" width="w-80" button={({ toggle }) => <Btn size="sm" icon={Plus} onClick={toggle}>Add details</Btn>}>
           {({ close }) => <FillGap n={n} bank={bank} say={say} onRecord={(d) => { close(); onRecord(d); }} onSaved={() => { close(); onSaved(); }} />}
-        </Popover>
+        </Popover>}
       </td>
     </tr>
   );
