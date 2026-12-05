@@ -14,10 +14,11 @@ import { apiFetch } from "@/lib/api";
 import { useChequeEdit } from "../access";
 import { Btn, LedgerSource, Money } from "@/components/admin/cheques/ui";
 import { fmtDate, inr, today } from "@/lib/format";
+import { MonthPlan, MonthTable } from "./MonthView";
 
 const WHY = { queued: "in the print queue", not_in_marg: "given, not in Marg yet", dated_later: "dated after today" };
 
-export default function OwedTab({ supplierKey, say, after, reload }) {
+export default function OwedTab({ supplierKey, say, after, reload, creditDays, creditDefault }) {
   const canEdit = useChequeEdit();
   const [o, setO] = useState(null);
   const [failed, setFailed] = useState("");
@@ -57,7 +58,8 @@ export default function OwedTab({ supplierKey, say, after, reload }) {
 
   return (
     <div className="space-y-5">
-      <MonthPlan o={o} now={now} />
+      <MonthPlan o={o} now={now} creditDays={creditDays} creditDefault={creditDefault} />
+      <MonthTable supplierKey={supplierKey} o={o} now={now} reload={reload} />
 
       {/* the sum */}
       <section className="rounded-2xl bg-white border border-stone-200 overflow-hidden">
@@ -186,82 +188,6 @@ export default function OwedTab({ supplierKey, say, after, reload }) {
         </p>
       </section>
     </div>
-  );
-}
-
-// "Pick a month": Marg's balance − debit notes made here − our cheques Marg
-// doesn't have yet = still to pay; of that, what falls due by the end of the
-// month picked (overdue included), and what is left for each month after.
-const ymOf = (d) => (d || "").slice(0, 7);
-const ymLabel = (ym) => new Date(`${ym}-01T00:00:00`).toLocaleDateString("en-IN", { month: "long", year: "numeric" });
-const nextYm = (ym) => {
-  const [y, m] = ym.split("-").map(Number);
-  return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
-};
-
-function MonthPlan({ o, now }) {
-  const thisYm = ymOf(now);
-  const bills = o.open_bills.filter((b) => b.to_pay > 0.5);
-  const lastYm = bills.reduce((m, b) => (b.due_on && ymOf(b.due_on) > m ? ymOf(b.due_on) : m), thisYm);
-  const months = [];
-  for (let ym = thisYm; ym <= lastYm; ym = nextYm(ym)) months.push(ym);
-  const [pick, setPick] = useState(thisYm);
-  const ym = months.includes(pick) ? pick : thisYm;
-
-  const given = o.pending.filter((c) => c.why !== "queued");
-  const queued = o.pending.filter((c) => c.why === "queued");
-  const sum = (l) => l.reduce((t, c) => t + c.amount, 0);
-  const owed = Math.max(0, o.marg_owed);
-
-  // bills by the month they fall due; anything already overdue counts in this month
-  const dueYm = (b) => (!b.due_on || ymOf(b.due_on) < thisYm ? thisYm : ymOf(b.due_on));
-  const byMonth = {};
-  for (const b of bills) (byMonth[dueYm(b)] ||= []).push(b);
-  const monthTotal = (m) => (byMonth[m] || []).reduce((t, b) => t + b.to_pay, 0) + (m === thisYm ? o.older_owed : 0);
-  const dueBy = months.filter((m) => m <= ym).reduce((t, m) => t + monthTotal(m), 0);
-  const after = months.filter((m) => m > ym);
-  const rest = after.reduce((t, m) => t + monthTotal(m), 0);
-
-  return (
-    <section className="rounded-2xl bg-white border-2 border-navy-200 overflow-hidden">
-      <div className="px-4 py-2.5 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
-        <h4 className="text-[14px] font-semibold text-gray-900">Pay by month</h4>
-        <label className="inline-flex items-center gap-2 text-[13px] text-gray-600">
-          Month
-          <select value={ym} onChange={(e) => setPick(e.target.value)}
-            className="h-8 rounded-lg border border-gray-300 bg-white px-2 text-[13px] text-gray-900 focus:outline-none focus:ring-4 focus:ring-indigo-100 focus:border-indigo-500">
-            {months.map((m) => <option key={m} value={m}>{ymLabel(m)}</option>)}
-          </select>
-        </label>
-      </div>
-      <table className="w-full text-[14px]">
-        <tbody className="divide-y divide-gray-50">
-          <Line label="Marg ledger balance (what Marg says we owe)" v={owed} />
-          {o.app_notes > 0.5 && <Line sign="−" label="Debit notes made here, not in Marg yet" v={o.app_notes} tone="text-emerald-700" />}
-          {given.length > 0 && <Line sign="−" label={`Cheques handed over, not in Marg yet · ${given.map((c) => `#${c.cheque_no || "?"}`).join(", ")}`} v={sum(given)} tone="text-emerald-700" />}
-          {queued.length > 0 && <Line sign="−" label={`Cheques in the print queue · ${queued.length}`} v={sum(queued)} tone="text-emerald-700" />}
-          <tr className="bg-navy-50/60">
-            <td className="px-4 py-2.5 font-semibold text-navy-900" colSpan={2}>= Still to pay</td>
-            <td className="px-4 py-2.5 text-right"><Money v={o.to_pay} strong className="text-[16px] text-navy-900" /></td>
-          </tr>
-          <Line sign="−" label={`Due by the end of ${ymLabel(ym)}${o.due_now > 0.5 ? ` (incl. ${inr(o.due_now)} overdue)` : ""}`} v={dueBy} tone={dueBy > 0.5 ? "text-red-600 font-semibold" : "text-gray-900"} />
-          <tr className="bg-gray-50">
-            <td className="px-4 py-2.5 font-semibold text-gray-900" colSpan={2}>= Due in the months after</td>
-            <td className="px-4 py-2.5 text-right"><Money v={rest} strong className="text-[15px] text-gray-900" /></td>
-          </tr>
-          {after.filter((m) => monthTotal(m) > 0.5).map((m) => (
-            <tr key={m}>
-              <td className="pl-4 pr-1 py-1.5" />
-              <td className="px-2 py-1.5 text-[13px] text-gray-600">
-                {ymLabel(m)}
-                <span className="text-[12px] text-gray-400"> · {(byMonth[m] || []).map((b) => b.bill_no).join(", ")}</span>
-              </td>
-              <td className="px-4 py-1.5 text-right"><Money v={monthTotal(m)} className="text-[13px] text-gray-700" /></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </section>
   );
 }
 
