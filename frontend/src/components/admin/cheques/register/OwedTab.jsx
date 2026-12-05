@@ -18,11 +18,12 @@ import { MonthPlan, MonthTable } from "./MonthView";
 
 const WHY = { queued: "in the print queue", not_in_marg: "given, not in Marg yet", dated_later: "dated after today" };
 
-export default function OwedTab({ supplierKey, say, after, reload, creditDays, creditDefault }) {
+export default function OwedTab({ supplierKey, say, after, reload, creditDays, creditDefault, allBills }) {
   const canEdit = useChequeEdit();
   const [o, setO] = useState(null);
   const [failed, setFailed] = useState("");
   const [making, setMaking] = useState("");
+  const [ledger, setLedger] = useState(null); // Marg's ledger by month, for the month views
   const now = today();
 
   useEffect(() => {
@@ -30,6 +31,15 @@ export default function OwedTab({ supplierKey, say, after, reload, creditDays, c
     apiFetch(`/admin/cheques/owed?key=${encodeURIComponent(supplierKey)}`)
       .then((d) => !off && setO({ ...d, open_bills: d.open_bills || [], pending: d.pending || [] }))
       .catch((e) => !off && setFailed(e.message || "Could not work it out"));
+    return () => {
+      off = true;
+    };
+  }, [supplierKey, reload]);
+  useEffect(() => {
+    let off = false;
+    apiFetch(`/admin/cheques/ledger?key=${encodeURIComponent(supplierKey)}`)
+      .then((d) => !off && setLedger(d))
+      .catch(() => !off && setLedger({ months: [] }));
     return () => {
       off = true;
     };
@@ -58,8 +68,9 @@ export default function OwedTab({ supplierKey, say, after, reload, creditDays, c
 
   return (
     <div className="space-y-5">
-      <MonthPlan o={o} now={now} creditDays={creditDays} creditDefault={creditDefault} />
-      <MonthTable supplierKey={supplierKey} o={o} now={now} reload={reload} />
+      {/* keyed on the ledger so the month list (past months) is complete once it loads */}
+      <MonthPlan key={ledger ? "l" : "n"} o={o} now={now} creditDays={creditDays} creditDefault={creditDefault} ledger={ledger} allBills={allBills} />
+      <MonthTable ledger={ledger} o={o} now={now} />
 
       {/* the sum */}
       <section className="rounded-2xl bg-white border border-stone-200 overflow-hidden">

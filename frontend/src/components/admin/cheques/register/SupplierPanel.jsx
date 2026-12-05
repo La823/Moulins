@@ -127,7 +127,7 @@ export default function SupplierPanel({ supplierKey, onClose, say, changed }) {
               </div>
               </>}
 
-              {tab === "owe" && <OwedTab supplierKey={supplierKey} say={say} after={after} reload={reload} creditDays={p.credit_days} creditDefault={p.credit_default} />}
+              {tab === "owe" && <OwedTab supplierKey={supplierKey} say={say} after={after} reload={reload} creditDays={p.credit_days} creditDefault={p.credit_default} allBills={p.bills} />}
               {tab === "bills" && <BillsTab p={p} say={say} after={after} />}
               {tab === "margpay" && <MargPaymentsTab supplierKey={supplierKey} />}
               {tab === "cheques" && <ChequesTab supplierKey={supplierKey} reload={reload} />}

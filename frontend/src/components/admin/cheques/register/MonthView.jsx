@@ -15,9 +15,8 @@
 // notes, payments, the balance at the month's end, our cheques of that month
 // Marg doesn't have yet, and whether the month adds up to Marg's balance.
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useState } from "react";
 import { CircleAlert, CircleCheck } from "lucide-react";
-import { apiFetch } from "@/lib/api";
 import { Money } from "@/components/admin/cheques/ui";
 import { fmtDate, inr } from "@/lib/format";
 
@@ -34,16 +33,28 @@ const lastDay = (ym) => {
 };
 const WHY = { queued: "in the print queue", not_in_marg: "handed over, not in Marg yet", dated_later: "post-dated" };
 
-export function MonthPlan({ o, now, creditDays, creditDefault }) {
+export function MonthPlan({ o, now, creditDays, creditDefault, ledger, allBills }) {
   const thisYm = ymOf(now);
   const bills = o.open_bills.filter((b) => b.owed > 0.5);
   const lastYm = bills.reduce((m, b) => (b.due_on && ymOf(b.due_on) > m ? ymOf(b.due_on) : m), thisYm);
+  // past months of the year too, from the first month of Marg's ledger
+  const firstYm = ledger?.months?.length ? ledger.months[0].month : thisYm;
   const months = [];
-  for (let ym = thisYm; ym <= lastYm; ym = nextYm(ym)) months.push(ym);
+  for (let ym = firstYm < thisYm ? firstYm : thisYm; ym <= lastYm; ym = nextYm(ym)) months.push(ym);
   const [pick, setPick] = useState(thisYm);
   const ym = months.includes(pick) ? pick : thisYm;
   const start = `${ym}-01`;
   const end = lastDay(ym);
+  const picker = (
+    <label className="inline-flex items-center gap-2 text-[13px] text-gray-600">
+      Month
+      <select value={ym} onChange={(e) => setPick(e.target.value)}
+        className="h-8 rounded-lg border border-gray-300 bg-white px-2 text-[13px] text-gray-900 focus:outline-none focus:ring-4 focus:ring-indigo-100 focus:border-indigo-500">
+        {months.map((m) => <option key={m} value={m}>{ymLabel(m)}{m === thisYm ? " (this month)" : ""}</option>)}
+      </select>
+    </label>
+  );
+  if (ym < thisYm) return <PastMonth ym={ym} ledger={ledger} allBills={allBills || []} o={o} picker={picker} creditDays={creditDays} creditDefault={creditDefault} />;
 
   const before = bills.filter((b) => !b.due_on || b.due_on < start);
   const inMonth = bills.filter((b) => b.due_on && b.due_on >= start && b.due_on <= end);
@@ -81,13 +92,7 @@ export function MonthPlan({ o, now, creditDays, creditDefault }) {
           <h4 className="text-[14px] font-semibold text-gray-900">What to pay in {ymLabel(ym)}</h4>
           <p className="text-[12px] text-gray-500">Credit period {creditDays} days{creditDefault ? " (default)" : ""}: a bill is due {creditDays} days after its bill date.</p>
         </div>
-        <label className="inline-flex items-center gap-2 text-[13px] text-gray-600">
-          Month
-          <select value={ym} onChange={(e) => setPick(e.target.value)}
-            className="h-8 rounded-lg border border-gray-300 bg-white px-2 text-[13px] text-gray-900 focus:outline-none focus:ring-4 focus:ring-indigo-100 focus:border-indigo-500">
-            {months.map((m) => <option key={m} value={m}>{ymLabel(m)}</option>)}
-          </select>
-        </label>
+        {picker}
       </div>
       <table className="w-full text-[14px]">
         <tbody className="divide-y divide-gray-100">
@@ -138,6 +143,116 @@ export function MonthPlan({ o, now, creditDays, creditDefault }) {
   );
 }
 
+// A month gone by, rebuilt from Marg's ledger: what we owed at its start sat on
+// the newest bills (payments clear the oldest first); of that, what was
+// already due or fell due in the month, less Marg's debit notes and payments
+// in the month = what was left unpaid at its end (or paid ahead of due dates).
+function PastMonth({ ym, ledger, allBills, o, picker, creditDays, creditDefault }) {
+  const ms = ledger.months || [];
+  const i = ms.findIndex((m) => m.month === ym);
+  if (i < 0) return null;
+  const start = `${ym}-01`;
+  const end = lastDay(ym);
+  const balStart = i === 0 ? ledger.opening ?? 0 : ms[i - 1].balance;
+  const balEnd = ms[i].balance;
+  const t = { purchase: 0, note: 0, other: 0 };
+  const pays = [];
+  for (const e of ms[i].entries || []) {
+    if (e.kind === "purchase") t.purchase += -e.amount;
+    else if (e.kind === "debit_note") t.note += e.amount;
+    else if (e.kind === "payment") pays.push(e);
+    else t.other += e.amount;
+  }
+  const paid = pays.reduce((s, e) => s + e.amount, 0);
+
+  // what was owed on each bill at the month's start: the balance on the newest bills
+  const invs = allBills.filter((b) => b.kind !== "debit_note" && b.bill_date < start).sort((a, b) => b.bill_date.localeCompare(a.bill_date));
+  let left = Math.max(0, balStart);
+  const owedAt = [];
+  for (const b of invs) {
+    if (left <= 0.5) break;
+    const share = Math.min(b.total, left);
+    left -= share;
+    owedAt.push({ ...b, bill_no: b.supplier_bill_no || b.marg_no, owed: share });
+  }
+  const older = left; // beyond the bills we have (more than a year back)
+  const sum = (l) => l.reduce((s, x) => s + x.owed, 0);
+  const overdueIn = owedAt.filter((b) => !b.due_on || b.due_on < start);
+  const fallsDue = owedAt.filter((b) => b.due_on && b.due_on >= start && b.due_on <= end);
+  const notYet = owedAt.filter((b) => b.due_on && b.due_on > end);
+  // bills dated in the month itself
+  const newBills = allBills.filter((b) => b.kind !== "debit_note" && b.bill_date >= start && b.bill_date <= end)
+    .map((b) => ({ ...b, bill_no: b.supplier_bill_no || b.marg_no, owed: b.total }));
+  const newDue = newBills.filter((b) => b.due_on && b.due_on <= end);
+  const prev = sum(overdueIn) + older;
+  const due = sum(fallsDue) + sum(newDue);
+  const dueTotal = prev + due;
+  const off = t.note + paid + t.other;
+  const diff = dueTotal - off;
+  const adds = Math.abs(balStart + t.purchase - t.note - paid - t.other - balEnd) < 1;
+  const ours = o.pending.filter((c) => ymOf(c.date) === ym);
+
+  return (
+    <section className="rounded-2xl bg-white border-2 border-navy-200 overflow-hidden">
+      <div className="px-4 py-2.5 border-b border-gray-100 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h4 className="text-[14px] font-semibold text-gray-900">{ymLabel(ym)} — what was due and what was paid</h4>
+          <p className="text-[12px] text-gray-500">From Marg&apos;s ledger. Credit period {creditDays} days{creditDefault ? " (default)" : ""}: a bill is due {creditDays} days after its bill date.</p>
+        </div>
+        {picker}
+      </div>
+      <table className="w-full text-[14px]">
+        <tbody className="divide-y divide-gray-100">
+          <Row sign="" label={`Still owed from before ${ymLabel(ym)}, already due`} sub={prev > 0.5 ? "overdue going into the month" : "nothing overdue going in"} v={prev} tone={prev > 0.5 ? "text-red-600" : ""}>
+            {older > 0.5 && <BillLine label="Older than the bills listed here" v={older} />}
+            {overdueIn.map((b) => <BillLine key={b.invoice_key} b={b} />)}
+          </Row>
+          <Row sign="+" label={`Falling due in ${ymLabel(ym)}`} sub={`${fallsDue.length + newDue.length} bill${fallsDue.length + newDue.length === 1 ? "" : "s"}`} v={due}>
+            {[...fallsDue, ...newDue].map((b) => <BillLine key={b.invoice_key} b={b} />)}
+          </Row>
+          <tr className="bg-gray-50">
+            <td className="px-4 py-2 font-semibold text-gray-900" colSpan={2}>= Due in {ymLabel(ym)}</td>
+            <td className="px-4 py-2 text-right"><Money v={dueTotal} strong className="text-gray-900" /></td>
+          </tr>
+          {t.note > 0.5 && <Row sign="−" label={`Debit notes in Marg in ${ymLabel(ym)}`} v={t.note} tone="text-emerald-700" />}
+          <Row sign="−" label={`Paid in ${ymLabel(ym)} (Marg)`} sub={`${pays.length} payment${pays.length === 1 ? "" : "s"}`} v={paid} tone="text-emerald-700">
+            {pays.map((e, k) => (
+              <div key={k} className="flex justify-between gap-3 text-[12px] text-gray-600">
+                <span className="truncate" title={e.narration}>{e.cheque_no ? `Cheque ${e.cheque_no}` : "Payment"} · {fmtDate(e.date)}</span>
+                <span className="tabular-nums">{inr(e.amount)}</span>
+              </div>
+            ))}
+          </Row>
+          {Math.abs(t.other) > 0.5 && <Row sign={t.other > 0 ? "−" : "+"} label="Other entries (journals)" v={Math.abs(t.other)} />}
+          <tr className={diff > 0.5 ? "bg-red-50/60" : "bg-emerald-50/50"}>
+            <td className="px-4 py-3 font-semibold text-navy-900" colSpan={2}>
+              {diff > 0.5 ? `= Left unpaid at the end of ${ymLabel(ym)} (overdue)` : diff < -0.5 ? "= Paid ahead of due dates" : "= Everything due was paid"}
+            </td>
+            <td className="px-4 py-3 text-right"><Money v={Math.abs(diff)} strong className={`text-[17px] ${diff > 0.5 ? "text-red-600" : "text-emerald-700"}`} /></td>
+          </tr>
+          <Row sign="" label={`Not yet due at the end of ${ymLabel(ym)}`} sub="falls due in later months" v={sum(notYet) + sum(newBills) - sum(newDue)} small>
+            {[...notYet, ...newBills.filter((b) => !newDue.includes(b))].map((b) => <BillLine key={b.invoice_key} b={b} />)}
+          </Row>
+          {ours.length > 0 && (
+            <Row sign="" label={`Our cheques dated in ${ymLabel(ym)}, not in Marg yet`} v={ours.reduce((s, c) => s + c.amount, 0)} tone="text-indigo-700" small>
+              {ours.map((c) => (
+                <div key={c.id} className="flex justify-between gap-3 text-[12px] text-gray-600">
+                  <span>{c.bank ? `${c.bank} ` : ""}#{c.cheque_no || "?"} · {fmtDate(c.date)} · {WHY[c.why] || c.why}</span>
+                  <span className="tabular-nums">{inr(c.amount)}</span>
+                </div>
+              ))}
+            </Row>
+          )}
+        </tbody>
+      </table>
+      <div className={`px-4 py-2 text-[12px] flex items-center gap-1.5 border-t border-gray-100 ${adds ? "text-emerald-700 bg-emerald-50/50" : "text-amber-800 bg-amber-50/60"}`}>
+        {adds ? <CircleCheck className="size-3.5" /> : <CircleAlert className="size-3.5" />}
+        Marg&apos;s ledger: {inr(balStart)} at the start + bills {inr(t.purchase)} − debit notes {inr(t.note)} − payments {inr(paid)}{Math.abs(t.other) > 0.5 ? ` − other ${inr(t.other)}` : ""} = {inr(balEnd)} at the end{adds ? " ✓" : " — doesn't add up"}
+      </div>
+    </section>
+  );
+}
+
 // a line with its bills folded under it
 function Row({ sign, label, sub, v, tone = "", small, children }) {
   const [open, setOpen] = useState(false);
@@ -167,17 +282,7 @@ function BillLine({ b, label, v }) {
   );
 }
 
-export function MonthTable({ supplierKey, o, now, reload }) {
-  const [d, setD] = useState(null);
-  useEffect(() => {
-    let off = false;
-    apiFetch(`/admin/cheques/ledger?key=${encodeURIComponent(supplierKey)}`)
-      .then((x) => !off && setD(x))
-      .catch(() => !off && setD({ months: [] }));
-    return () => {
-      off = true;
-    };
-  }, [supplierKey, reload]);
+export function MonthTable({ ledger: d, o, now }) {
   if (!d) return <div className="h-40 rounded-2xl bg-white border border-stone-200 animate-pulse" />;
   const thisYm = ymOf(now);
   // our cheques Marg doesn't have yet, by the month of their date
