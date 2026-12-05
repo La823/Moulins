@@ -6,6 +6,7 @@ package cheques
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -43,6 +44,8 @@ func AddBillRemarkHandler(db *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, "could not save the remark", http.StatusInternalServerError)
 			return
 		}
+		cheques.LogActivity(r.Context(), db, cheques.LogEntry{Actor: actorID(r), Action: "bill_remark",
+			SupplierKey: cheques.BillSupplierKey(r.Context(), db, key), Summary: "Remark on bill " + cheques.BillLabel(r.Context(), db, key) + ": " + note})
 		writeJSON(w, rm)
 	}
 }
@@ -92,6 +95,16 @@ func CreateDebitNoteHandler(db *pgxpool.Pool) http.HandlerFunc {
 			log.Printf("debit note: %v", err)
 			http.Error(w, "could not save the debit note", http.StatusInternalServerError)
 		default:
+			sum := "Debit note made · " + res.Note.Reason
+			if res.Note.AgainstLabel != nil {
+				sum += " · against bill " + *res.Note.AgainstLabel
+			}
+			if res.ChequeNo != nil && res.ChequeAmount != nil {
+				sum += fmt.Sprintf(" · taken off queued cheque #%s (now ₹%.2f)", *res.ChequeNo, *res.ChequeAmount)
+			}
+			amt := res.Note.Amount
+			cheques.LogActivity(r.Context(), db, cheques.LogEntry{Actor: actorID(r), Action: "note_made", SupplierKey: res.Note.SupplierKey,
+				PaymentID: res.ChequeID, Amount: &amt, NoteRef: res.Note.Key, Summary: sum})
 			writeJSON(w, res)
 		}
 	}
@@ -100,7 +113,13 @@ func CreateDebitNoteHandler(db *pgxpool.Pool) http.HandlerFunc {
 // POST /admin/cheques/debit-notes/{id}/cancel
 func CancelDebitNoteHandler(db *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		before, _ := cheques.GetAppNote(r.Context(), db, pathID(r))
 		err := cheques.CancelDebitNote(r.Context(), db, pathID(r), actorID(r))
+		if err == nil {
+			amt := before.Amount
+			cheques.LogActivity(r.Context(), db, cheques.LogEntry{Actor: actorID(r), Action: "note_cancelled", SupplierKey: before.SupplierKey,
+				Amount: &amt, NoteRef: before.Key, Summary: "Debit note cancelled · " + before.Reason})
+		}
 		switch {
 		case errors.Is(err, cheques.ErrUnknownNote):
 			http.Error(w, "no such debit note", http.StatusNotFound)
@@ -127,6 +146,16 @@ func LinkDebitNoteHandler(db *pgxpool.Pool) http.HandlerFunc {
 			return
 		}
 		err := cheques.LinkDebitNote(r.Context(), db, pathID(r), strings.TrimSpace(body.MargInvoiceKey))
+		if err == nil {
+			n, _ := cheques.GetAppNote(r.Context(), db, pathID(r))
+			amt := n.Amount
+			sum := "Debit note linked to Marg's"
+			if n.MargNo != nil {
+				sum += " " + *n.MargNo
+			}
+			cheques.LogActivity(r.Context(), db, cheques.LogEntry{Actor: actorID(r), Action: "note_linked", SupplierKey: n.SupplierKey,
+				Amount: &amt, NoteRef: n.Key, Summary: sum + " · " + n.Reason})
+		}
 		switch {
 		case errors.Is(err, cheques.ErrUnknownNote):
 			http.Error(w, "no such debit note", http.StatusNotFound)

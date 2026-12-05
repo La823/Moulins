@@ -158,9 +158,12 @@ func partyLedger(ctx context.Context, db *pgxpool.Pool, codes []string) (*Manufa
 	}
 	a.Owed = owed
 
+	// The lines that count: Marg's cancelled purchase bills are marked
+	// deleted and missing supplier lines are rebuilt by the sync's tidy
+	// (migration 209), so they add up to Marg's balance.
 	rows, err := db.Query(ctx, `
 		SELECT to_char(line_date, 'YYYY-MM-DD'), book, amount::float8, COALESCE(remark, '')
-		FROM marg_ede_account_lines WHERE code = ANY($1)
+		FROM marg_ede_account_lines WHERE code = ANY($1) AND NOT is_deleted
 		ORDER BY line_date, voucher, id`, a.PartyCodes)
 	if err != nil {
 		return nil, err

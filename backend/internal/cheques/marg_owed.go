@@ -138,7 +138,7 @@ func GetMargOwe(ctx context.Context, db *pgxpool.Pool, only string) (*MargOwe, e
 					SELECT COALESCE('m:' || x.manufacturer_id::text, 'p:' || l.code) AS k, to_char(l.line_date, 'YYYY-MM-DD') AS d,
 						l.amount::float8 AS amount, COALESCE(l.remark, '') AS remark
 					FROM marg_ede_account_lines l LEFT JOIN manufacturer_marg_parties x ON x.party_code = l.code
-					WHERE l.book = 'P' AND l.amount > 0) y
+					WHERE l.book = 'P' AND l.amount > 0 AND NOT l.is_deleted) y
 				WHERE $1 = '' OR k = $1`, only)
 			if err != nil {
 				return err

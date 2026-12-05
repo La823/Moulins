@@ -314,6 +314,7 @@ func SetDuesFromHandler(db *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, "could not save the date", http.StatusInternalServerError)
 			return
 		}
+		cheques.LogActivity(r.Context(), db, cheques.LogEntry{Actor: actorID(r), Action: "settings", Summary: "To pay starts from " + body.From})
 		w.WriteHeader(http.StatusNoContent)
 	}
 }
@@ -409,6 +410,8 @@ func SetBillChequeSettingsHandler(db *pgxpool.Pool) http.HandlerFunc {
 				return
 			}
 		}
+		cheques.LogActivity(r.Context(), db, cheques.LogEntry{Actor: actorID(r), Action: "settings",
+			Summary: "Cheque counter set: " + body.Bank + " · next number " + body.NextNo})
 		writeJSON(w, cheques.GetBillChequeSettings(r.Context(), db))
 	}
 }
@@ -477,7 +480,19 @@ func SetCreditDaysHandler(db *pgxpool.Pool) http.HandlerFunc {
 			http.Error(w, "send credit_days between 0 and 365, or null", http.StatusBadRequest)
 			return
 		}
+		var was *int
+		_ = db.QueryRow(r.Context(), `SELECT credit_days FROM manufacturers WHERE id = $1`, id).Scan(&was)
 		err = cheques.SetCreditDays(r.Context(), db, id, body.CreditDays)
+		if err == nil {
+			days := func(d *int) string {
+				if d == nil {
+					return "the default"
+				}
+				return strconv.Itoa(*d) + " days"
+			}
+			cheques.LogActivity(r.Context(), db, cheques.LogEntry{Actor: actorID(r), Action: "credit_days", SupplierKey: "m:" + id.String(),
+				Summary: "Credit period → " + days(body.CreditDays) + " (was " + days(was) + ")"})
+		}
 		if errors.Is(err, cheques.ErrNotFound) {
 			http.Error(w, "supplier not found", http.StatusNotFound)
 			return
@@ -531,6 +546,16 @@ func LinkMargHandler(db *pgxpool.Pool) http.HandlerFunc {
 			}
 		}
 		err = cheques.LinkMargParties(r.Context(), db, id, codes, body.Rename, body.Name, actorID(r))
+		if err == nil {
+			sum := "Marg link set: " + strings.Join(codes, ", ")
+			if len(codes) == 0 {
+				sum = "Marg link removed"
+			}
+			if body.Rename {
+				sum += " · renamed to Marg's name"
+			}
+			cheques.LogActivity(r.Context(), db, cheques.LogEntry{Actor: actorID(r), Action: "marg_link", SupplierKey: "m:" + id.String(), Summary: sum})
+		}
 		switch {
 		case errors.Is(err, cheques.ErrNotFound):
 			http.Error(w, "manufacturer not found", http.StatusNotFound)

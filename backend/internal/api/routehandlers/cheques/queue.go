@@ -113,7 +113,21 @@ func ReorderQueueHandler(db *pgxpool.Pool) http.HandlerFunc {
 // of the queue and the register, freeing its invoices.
 func RemoveFromQueueHandler(db *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		before, gerr := cheques.GetPayment(r.Context(), db, pathID(r))
 		err := cheques.RemoveFromQueue(r.Context(), db, pathID(r))
+		if err == nil && gerr == nil {
+			id, amt := before.ID, before.Amount
+			key := ""
+			if before.ManufacturerID != nil {
+				key = "m:" + before.ManufacturerID.String()
+			}
+			no := "no number"
+			if before.ChequeNo != nil && *before.ChequeNo != "" {
+				no = "#" + *before.ChequeNo
+			}
+			cheques.LogActivity(r.Context(), db, cheques.LogEntry{Actor: actorID(r), Action: "payment_removed", SupplierKey: key, PaymentID: &id, Amount: &amt,
+				Summary: "Cheque " + no + " taken out of the print queue · " + before.Payee})
+		}
 		if errors.Is(err, cheques.ErrNotFound) {
 			http.Error(w, "cheque not found", http.StatusNotFound)
 			return

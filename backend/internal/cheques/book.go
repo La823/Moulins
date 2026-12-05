@@ -87,7 +87,7 @@ func ChequeBook(ctx context.Context, db *pgxpool.Pool, bank string) (Book, error
 	rows, err := db.Query(ctx, `
 		SELECT DISTINCT l.code1, COALESCE(g.name, l.code1) FROM marg_ede_account_lines l
 		LEFT JOIN marg_ede_ledger g ON g.party_code = l.code1
-		WHERE l.book = 'P' AND l.amount > 0`)
+		WHERE l.book = 'P' AND l.amount > 0 AND NOT l.is_deleted`)
 	if err != nil {
 		return b, err
 	}
@@ -125,7 +125,7 @@ func ChequeBook(ctx context.Context, db *pgxpool.Pool, bank string) (Book, error
 		LEFT JOIN manufacturer_marg_parties x ON x.party_code = l.code
 		LEFT JOIN manufacturers m ON m.id = x.manufacturer_id
 		LEFT JOIN marg_ede_ledger g ON g.party_code = l.code
-		WHERE l.book = 'P' AND l.amount > 0
+		WHERE l.book = 'P' AND l.amount > 0 AND NOT l.is_deleted
 		ORDER BY l.line_date, l.id`)
 	if err != nil {
 		return b, err
@@ -239,7 +239,15 @@ func ChequeBook(ctx context.Context, db *pgxpool.Pool, bank string) (Book, error
 		if b.Cheques[i].Numbers[0] != b.Cheques[j].Numbers[0] {
 			return b.Cheques[i].Numbers[0] < b.Cheques[j].Numbers[0]
 		}
-		return *b.Cheques[i].Date < *b.Cheques[j].Date
+		// a cancelled leaf can have no date: it sorts first, never a nil dereference
+		di, dj := "", ""
+		if b.Cheques[i].Date != nil {
+			di = *b.Cheques[i].Date
+		}
+		if b.Cheques[j].Date != nil {
+			dj = *b.Cheques[j].Date
+		}
+		return di < dj
 	})
 	// a number on two live entries
 	seen := map[int64]int{}

@@ -16,6 +16,7 @@ import AccountsView from "@/components/admin/cheques/register/Accounts";
 import MonthsTab from "@/components/admin/cheques/register/Months";
 import BookTab from "@/components/admin/cheques/register/Book";
 import DebitNotesTab from "@/components/admin/cheques/register/DebitNotes";
+import ActivityTab from "@/components/admin/cheques/register/Activity";
 import { inrShort, today } from "@/lib/chequeFormat";
 import { DateRangeButton } from "@/components/admin/ui/kit";
 import { setChequeRange, useChequeRange } from "@/components/admin/cheques/range";
@@ -28,7 +29,7 @@ import { setChequeRange, useChequeRange } from "@/components/admin/cheques/range
 // writer, bank layouts) it shares one header (ChequesNav).
 // Backend: internal/cheques/register.go, bills.go.
 
-const TABS = ["topay", "payments", "suppliers", "months", "notes", "book"];
+const TABS = ["topay", "payments", "suppliers", "months", "notes", "book", "activity"];
 
 export default function ChequeRegisterPage() {
   const canEdit = useChequeEdit();
@@ -150,6 +151,7 @@ export default function ChequeRegisterPage() {
 
       {tab === "notes" && <DebitNotesTab say={say} refresh={refresh} changed={changed} />}
       {tab === "book" && <BookTab say={say} refresh={refresh} onOpen={(id) => setEditing({ id })} onRecord={(draft) => setEditing({ draft })} />}
+      {tab === "activity" && <ActivityTab say={say} refresh={refresh} onOpen={(id) => setEditing({ id })} />}
 
       {editing && (
         <PaymentDrawer
