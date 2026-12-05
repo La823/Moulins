@@ -14,6 +14,7 @@ import { Fragment, useEffect, useMemo, useState } from "react";
 import { Ban, ChevronDown, ChevronRight, CircleAlert, Copy, Factory, Plus, Receipt, UserRound } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import { useChequeEdit } from "../access";
+import { useChequeRange } from "../range";
 import { Btn, Empty, Money, Popover, SearchBox, Segmented, StatusBadge, cardCls, inputCls, thCls } from "@/components/admin/cheques/ui";
 import { fmtDate } from "@/lib/format";
 import Loader from "@/components/Loader";
@@ -70,10 +71,11 @@ export default function BookTab({ say, refresh, onOpen, onRecord }) {
     return asc ? out.reverse() : out;
   }, [data, run, asc]);
 
+  const range = useChequeRange();
   const words = q.trim().toLowerCase();
   const match = (c) => !words || `${c.cheque_no} ${c.payee} ${c.amount}`.toLowerCase().includes(words);
   const shown = leaves.filter((l) =>
-    show === "missing" ? l.cheques.length === 0 : show === "dupes" ? l.cheques.filter((c) => c.status !== "cancelled").length > 1 : !words || l.cheques.some(match),
+    show === "missing" ? l.cheques.length === 0 : show === "dupes" ? l.cheques.filter((c) => c.status !== "cancelled").length > 1 : (!words || l.cheques.some(match)) && (!range.on || l.cheques.some((c) => range.has(c.date))),
   );
   // fold runs of 3+ missing numbers into one line
   const rows = [];

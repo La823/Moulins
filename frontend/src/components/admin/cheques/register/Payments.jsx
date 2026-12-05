@@ -10,6 +10,7 @@ import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
 import { Btn, Empty, METHODS, Money, NEXT_STATUS, STATUS, STATUS_KEYS, SearchBox, StatusBadge, cardCls, inputCls, thCls } from "@/components/admin/cheques/ui";
 import { fmtDate, fmtDateLong, relDays, today } from "@/lib/chequeFormat";
+import { useChequeRange } from "../range";
 
 export default function PaymentsTab({ intent, refresh, onOpen, say, changed }) {
   const [status, setStatus] = useState("");
@@ -19,6 +20,7 @@ export default function PaymentsTab({ intent, refresh, onOpen, say, changed }) {
   const [search, setSearch] = useState("");
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
+  const range = useChequeRange();
   const [data, setData] = useState(null);
   const [stepping, setStepping] = useState(null);
 
@@ -44,6 +46,8 @@ export default function PaymentsTab({ intent, refresh, onOpen, say, changed }) {
       if (linked) qs.set("linked", linked);
       if (postDated) qs.set("post_dated", "1");
       if (q.trim()) qs.set("search", q.trim());
+      if (range.from) qs.set("from", range.from);
+      if (range.to) qs.set("to", range.to);
       try {
         const d = await apiFetch(`/admin/cheques/register?${qs}`);
         if (!off) setData(d);
@@ -54,7 +58,7 @@ export default function PaymentsTab({ intent, refresh, onOpen, say, changed }) {
     return () => {
       off = true;
     };
-  }, [page, status, method, linked, postDated, q, say, refresh]);
+  }, [page, status, method, linked, postDated, q, say, refresh, range.from, range.to]);
 
   const step = async (p, s) => {
     setStepping(p.id);

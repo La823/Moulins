@@ -8,7 +8,7 @@
 // Bills dated before the "settled before" date count as paid (both views,
 // one setting on the server: dues_from).
 
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowDown, ArrowUp, ArrowUpDown, Banknote, BookOpen, CalendarDays, CalendarRange, Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Factory,
@@ -25,6 +25,8 @@ import { addDays, fmtDate, fmtDateLong, inr, today } from "@/lib/chequeFormat";
 import { SumBadge } from "./Accounts";
 import { DebitNoteButton, RemarksButton, billState, notesLeft } from "./BillExtras";
 import { useChequeEdit } from "../access";
+import { useChequeRange } from "../range";
+import CreditDays from "./CreditDays";
 import SupplierPanel from "./SupplierPanel";
 
 export const NO_FILTERS = { supplier: "", from: "", to: "", due: "", min: "", max: "", pay: "", bank: "" };
@@ -163,6 +165,7 @@ function sortBills(list, { key, dir }) {
 
 function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, openCounter, say, changed, refresh, onOpen, onSupplier }) {
   const canEdit = useChequeEdit();
+  const range = useChequeRange();
   const [data, setData] = useState(null);
   const [show, setShow] = useState(intent.show ?? "unpaid");
   const [making, setMaking] = useState(""); // invoice_key of the cheque being made
@@ -219,7 +222,7 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
     };
   }, [show, older, q, say, refresh, onFrom]);
 
-  const all = data?.bills || [];
+  const all = (data?.bills || []).filter((b) => range.has(b.bill_date));
   const now = today();
   const suppliers = [...new Set(all.map((b) => b.supplier))].sort((a, b) => a.localeCompare(b));
   const bankNames = [...new Set(all.flatMap((b) => b.payments.map((x) => x.bank)).filter(Boolean))].sort();
@@ -603,8 +606,30 @@ function FilterRow({ label, children }) {
 
 // ---- by supplier ----------------------------------------------------------------------
 
+// With the register's date range: each supplier keeps only the bills and
+// notes dated in it, with its totals worked out again from those.
+function inRange(dues, range) {
+  if (!range.on) return dues;
+  const now = today();
+  return dues
+    .map((s) => {
+      const invoices = s.invoices.filter((b) => range.has(b.bill_date));
+      const notes = s.notes.filter((b) => range.has(b.bill_date));
+      const outstanding = invoices.reduce((t, b) => t + b.remaining, 0);
+      const credits = notes.reduce((t, b) => t + Math.abs(b.remaining), 0);
+      const open = invoices.filter((b) => b.remaining > 0.5 && b.due_on);
+      return {
+        ...s, invoices, notes, outstanding, credits, balance: outstanding - credits,
+        overdue: open.filter((b) => b.due_on < now).reduce((t, b) => t + b.remaining, 0),
+        next_due: open.map((b) => b.due_on).sort()[0] || null,
+      };
+    })
+    .filter((s) => s.invoices.length || s.notes.length);
+}
+
 function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, refresh, onRecord, onOpenAccount, onSupplier }) {
   const router = useRouter();
+  const range = useChequeRange();
   const canEdit = useChequeEdit();
   const [data, setData] = useState(null);
   // ticked invoices and notes, across any number of suppliers (invoice keys are unique)
@@ -633,7 +658,7 @@ function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, re
     };
   }, [older, q, say, refresh, onFrom]);
 
-  const dues = data?.dues || [];
+  const dues = useMemo(() => inRange(data?.dues || [], range), [data, range.from, range.to]); // eslint-disable-line react-hooks/exhaustive-deps
   const keyOf = (s) => s.manufacturer_id || "party:" + s.name;
   const now = today();
   const toggle = (invs, on) =>
@@ -749,10 +774,12 @@ function SupplierView({ q, older, onFrom, counter, openCounter, say, changed, re
                     <span className="text-[15px] font-semibold text-gray-900">{s.name}</span>
                   </button>
                   <span onClick={(e) => e.stopPropagation()}><InfoTip>
-                    {s.manufacturer_code || "Not linked to a manufacturer"} · {s.credit_days != null ? `${s.credit_days} days credit${s.credit_default ? " (default — set one in Suppliers)" : ""}` : "no credit period set"}
-                    {" · "}{s.invoices.length} bill{s.invoices.length === 1 ? "" : "s"}{s.notes.length ? `, ${s.notes.length} debit note${s.notes.length > 1 ? "s" : ""}` : ""}
+                    {s.manufacturer_code || "Not linked to a manufacturer"} · {" · "}{s.invoices.length} bill{s.invoices.length === 1 ? "" : "s"}{s.notes.length ? `, ${s.notes.length} debit note${s.notes.length > 1 ? "s" : ""}` : ""}
                   </InfoTip></span>
                   <span className="text-[12px] text-gray-500 tabular-nums">{s.invoices.length} bill{s.invoices.length === 1 ? "" : "s"}</span>
+                  <span onClick={(e) => e.stopPropagation()} className="text-[12px]">
+                    <CreditDays manufacturerId={s.manufacturer_id} name={s.name} days={s.credit_days} isDefault={s.credit_default} say={say} onSaved={changed} />
+                  </span>
                   <button type="button" onClick={(e) => { e.stopPropagation(); onSupplier(supplierKey(s)); }} title="Details, debit notes and remarks"
                     className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-medium text-gray-500 hover:text-indigo-700 hover:bg-indigo-50">
                     <PanelRightOpen className="size-3.5" /> Details

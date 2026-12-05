@@ -1,378 +1,300 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { CalendarCheck, UsersRound } from "lucide-react";
-import { useAuth } from "@/context/AuthContext";
+// Employees: the staff who log in to the panel and the MPPL Team app (the
+// dispatch team has its own list). Tabs by what's worth acting on — never
+// logged in, no role yet — with search, and a row per person showing their
+// role and how much they can do; a row opens their page, the access cell
+// opens straight on its Permissions tab. Roles, Attendance and the dispatch
+// team open from the header; admins add employees in a drawer (creating a
+// staff login stays admin-only on the server).
+// Backend: GET /admin/employees, GET /admin/employees/{id}/permissions
+// (their own permissions and their staff role), POST /admin/createuser.
+
+import { Suspense, useEffect, useMemo, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { BriefcaseBusiness, CalendarCheck, Clock, KeyRound, Plus, ShieldOff, Truck, UserRound, UsersRound, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
+import PageHeader, { bandBtn, bandGhostBtn } from "@/components/admin/ui/PageHeader";
+import { Btn, Empty, Field, SearchBox, cardCls, inputCls, thCls, useToast } from "@/components/admin/ui/kit";
 import PasswordRules, { isPasswordValid } from "@/components/admin/PasswordRules";
+import { ago, fmtDate } from "@/lib/format";
 
-export default function EmployeesPage() {
+// everything they can do: their own permissions and their role's
+const access = (e) => new Set([...(e.permissions || []), ...(e.staff_role?.permissions || [])]);
+
+const TABS = {
+  "": { label: "All employees", test: () => true },
+  in: { label: "Logged in", icon: UserRound, test: (e) => !!e.last_login_at },
+  never: { label: "Never logged in", icon: Clock, test: (e) => !e.last_login_at },
+  norole: { label: "Without a role", icon: ShieldOff, test: (e) => !e.staff_role },
+};
+
+export default function Page() {
+  return (
+    <Suspense fallback={null}>
+      <Employees />
+    </Suspense>
+  );
+}
+
+function Employees() {
   const router = useRouter();
+  const params = useSearchParams();
   const { user } = useAuth();
-  const canAttendance = user?.role === "admin" || (user?.permissions || []).includes("etime_view");
-  const [employees, setEmployees] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [allPermissions, setAllPermissions] = useState([]);
-
-  // Add employee form state
-  const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({
-    phone_number: "",
-    password: "",
-    username: "",
-  });
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
-
-  // Permission editing
-  const [editingPerms, setEditingPerms] = useState(null);
-  const [permState, setPermState] = useState({});
-  const [savingPerms, setSavingPerms] = useState(false);
-
-  const fetchEmployees = async () => {
-    try {
-      const data = await apiFetch("/admin/employees");
-      // the dispatch team has its own list (/panel/dispatch-team)
-      const emps = (Array.isArray(data) ? data : []).filter((e) => e.staff_group !== "dispatch");
-
-      // Fetch permissions for each employee
-      const withPerms = await Promise.all(
-        emps.map(async (emp) => {
-          try {
-            const res = await apiFetch(
-              `/admin/employees/${emp.id}/permissions`
-            );
-            return { ...emp, permissions: res.permissions || [] };
-          } catch {
-            return { ...emp, permissions: [] };
-          }
-        })
-      );
-
-      setEmployees(withPerms);
-    } catch {
-      setEmployees([]);
-    } finally {
-      setLoading(false);
-    }
-  };
+  const isAdmin = user?.role === "admin";
+  const can = (k) => isAdmin || (user?.permissions || []).includes(k);
+  const [rows, setRows] = useState(null);
+  const [failed, setFailed] = useState("");
+  const [tab, setTab] = useState(TABS[params.get("tab")] ? params.get("tab") : "");
+  const [q, setQ] = useState("");
+  const [adding, setAdding] = useState(false);
+  const [reload, setReload] = useState(0);
+  const [toast, say] = useToast();
 
   useEffect(() => {
-    fetchEmployees();
-    apiFetch("/admin/permissions")
-      .then((data) => setAllPermissions(data.permissions || []))
-      .catch(() => setAllPermissions([]));
-  }, []);
+    let off = false;
+    apiFetch("/admin/employees")
+      .then(async (data) => {
+        // the dispatch team has its own list (/panel/dispatch-team)
+        const emps = (Array.isArray(data) ? data : []).filter((e) => e.staff_group !== "dispatch");
+        const full = await Promise.all(
+          emps.map((e) =>
+            apiFetch(`/admin/employees/${e.id}/permissions`)
+              .then((r) => ({ ...e, permissions: r.permissions || [], staff_role: r.staff_role || null }))
+              .catch(() => ({ ...e, permissions: [], staff_role: null })),
+          ),
+        );
+        if (!off) setRows(full);
+      })
+      .catch((e) => !off && setFailed(e.message || "Could not load the employees"));
+    return () => {
+      off = true;
+    };
+  }, [reload]);
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError("");
-    setSuccess("");
-    if (!isPasswordValid(form.password)) {
-      setError("Password doesn't meet all the requirements below");
-      return;
-    }
-    setSubmitting(true);
+  const all = useMemo(() => rows || [], [rows]);
+  const shown = useMemo(() => {
+    const s = q.trim().toLowerCase();
+    return all
+      .filter(TABS[tab].test)
+      .filter((e) => !s || [e.username, e.phone_number, e.email, e.staff_role?.name].some((v) => (v || "").toLowerCase().includes(s)))
+      .sort((a, b) => (a.username || "~").localeCompare(b.username || "~"));
+  }, [all, tab, q]);
 
+  return (
+    <>
+      <PageHeader
+        icon={BriefcaseBusiness}
+        title="Employees"
+        subtitle="Staff who log in to the panel and the MPPL Team app. Open someone to change what they can do."
+        actions={
+          <>
+            <button type="button" onClick={() => router.push("/panel/employees/roles")} className={bandGhostBtn(false)} title="What each kind of job can do">
+              <KeyRound className="size-4" /> Roles
+            </button>
+            {can("etime_view") && (
+              <button type="button" onClick={() => router.push("/panel/attendance")} className={bandGhostBtn(false)}>
+                <CalendarCheck className="size-4" /> Attendance
+              </button>
+            )}
+            <button type="button" onClick={() => router.push("/panel/dispatch-team")} className={bandGhostBtn(false)} title="The packing and dispatch staff, listed apart">
+              <Truck className="size-4" /> Dispatch team
+            </button>
+            {isAdmin && (
+              <button type="button" onClick={() => setAdding(true)} className={bandBtn(false)}>
+                <Plus className="size-4" /> Add employee
+              </button>
+            )}
+          </>
+        }
+        tabs={Object.entries(TABS).map(([k, t]) => ({ k, label: t.label, icon: t.icon, count: rows ? all.filter(t.test).length : 0 }))}
+        active={tab}
+        onTab={setTab}
+      />
+
+      <div className={cardCls}>
+        <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-center gap-2">
+          <SearchBox value={q} onChange={setQ} placeholder="Name, phone, email or role" className="flex-1 min-w-64" />
+        </div>
+
+        {failed ? (
+          <Empty icon={X} title="Couldn't load the employees">{failed}</Empty>
+        ) : !rows ? (
+          <div className="divide-y divide-gray-100 animate-pulse">
+            {Array.from({ length: 6 }).map((_, i) => (
+              <div key={i} className="flex items-center gap-3 px-4 py-3">
+                <div className="size-9 rounded-full bg-gray-100" />
+                <div className="space-y-1.5"><div className="h-3.5 w-48 rounded bg-gray-100" /><div className="h-3 w-32 rounded bg-gray-100" /></div>
+              </div>
+            ))}
+          </div>
+        ) : shown.length === 0 ? (
+          <Empty icon={UsersRound} title={q ? "No employee matches" : tab === "norole" ? "Everyone has a role" : "No employees here"}>
+            {q ? "Clear the search." : tab === "" && isAdmin ? "Add the first one with Add employee." : null}
+          </Empty>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-[14px]">
+              <thead className="bg-gray-50/80 border-b border-gray-200">
+                <tr>
+                  <th className={`${thCls} text-left`}>Employee</th>
+                  <th className={`${thCls} text-left`}>Role</th>
+                  <th className={`${thCls} text-left`}>Can do</th>
+                  <th className={`${thCls} text-left`}>Last login</th>
+                  <th className={`${thCls} text-right`}>Joined</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {shown.map((e) => {
+                  const n = access(e).size;
+                  const own = (e.permissions || []).filter((p) => !(e.staff_role?.permissions || []).includes(p)).length;
+                  return (
+                    <tr key={e.id} onClick={() => router.push(`/panel/employees/${e.id}`)} className="cursor-pointer hover:bg-gray-50/70">
+                      <td className="px-4 py-2.5">
+                        <div className="flex items-center gap-3">
+                          <span className="size-9 shrink-0 rounded-full bg-navy-50 text-navy-800 ring-1 ring-inset ring-navy-100 flex items-center justify-center text-[13px] font-semibold">
+                            {(e.username || e.phone_number || "?").charAt(0).toUpperCase()}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="font-medium text-gray-900 truncate">{e.username || "No name"}</div>
+                            <div className="text-[12px] text-gray-500 tabular-nums truncate">
+                              {e.phone_number}
+                              {e.email ? ` · ${e.email}` : ""}
+                            </div>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        {e.staff_role ? (
+                          <span className="inline-flex items-center gap-1 h-6 px-2 rounded-full bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200 text-[12px] font-medium">
+                            <KeyRound className="size-3" /> {e.staff_role.name}
+                          </span>
+                        ) : (
+                          <span className="text-[13px] text-gray-400">No role</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            router.push(`/panel/employees/${e.id}?tab=permissions`);
+                          }}
+                          className="text-left group"
+                          title="Open their permissions"
+                        >
+                          {n ? (
+                            <>
+                              <div className="text-[13px] font-medium text-gray-900 group-hover:text-indigo-700 tabular-nums">
+                                {n} permission{n === 1 ? "" : "s"}
+                              </div>
+                              <div className="text-[12px] text-gray-500">
+                                {e.staff_role ? (own ? `role + ${own} of their own` : "all from the role") : "all their own"}
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-[13px] text-amber-700 group-hover:text-indigo-700">Nothing yet · set up</span>
+                          )}
+                        </button>
+                      </td>
+                      <td className="px-4 py-2.5 text-[13px] whitespace-nowrap">
+                        {e.last_login_at ? (
+                          <span className="inline-flex items-center gap-1.5 text-gray-800" title={fmtDate(e.last_login_at.slice(0, 10))}>
+                            <span className="size-2 rounded-full bg-emerald-500" /> {ago(e.last_login_at)}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1.5 text-gray-500">
+                            <span className="size-2 rounded-full bg-gray-300" /> Never logged in
+                          </span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5 text-right text-[13px] text-gray-600 whitespace-nowrap tabular-nums">{fmtDate(e.created_at.slice(0, 10))}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {rows && shown.length > 0 && (
+          <div className="px-4 py-2.5 border-t border-gray-100 text-[13px] text-gray-600 tabular-nums">
+            {shown.length} of {all.length} employees
+          </div>
+        )}
+      </div>
+
+      {adding && (
+        <AddEmployee
+          onClose={() => setAdding(false)}
+          onDone={(name) => {
+            setAdding(false);
+            setReload((n) => n + 1);
+            say(`${name} added. Open them to give a role or permissions.`);
+          }}
+        />
+      )}
+      {toast}
+    </>
+  );
+}
+
+// ---- add employee -------------------------------------------------------------
+
+const BLANK = { username: "", phone_number: "", password: "" };
+
+function AddEmployee({ onClose, onDone }) {
+  const [f, setF] = useState(BLANK);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.value }));
+  const ok = f.phone_number.trim() && isPasswordValid(f.password);
+
+  const save = async () => {
+    setErr("");
+    setBusy(true);
     try {
       await apiFetch("/admin/createuser", {
         method: "POST",
         body: JSON.stringify({
-          phone_number: form.phone_number,
-          password: form.password,
-          username: form.username || undefined,
+          phone_number: f.phone_number.trim(),
+          password: f.password,
+          username: f.username.trim() || undefined,
           role: "employee",
         }),
       });
-      setSuccess(
-        `Employee created: ${form.username || form.phone_number}`
-      );
-      setForm({ phone_number: "", password: "", username: "" });
-      setShowForm(false);
-      setLoading(true);
-      fetchEmployees();
-      setTimeout(() => setSuccess(""), 4000);
-    } catch (err) {
-      setError(err.message);
+      onDone(f.username.trim() || f.phone_number.trim());
+    } catch (e) {
+      setErr(e.message || "Could not add the employee");
     } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const openPermEditor = (emp) => {
-    setEditingPerms(emp.id);
-    const state = {};
-    allPermissions.forEach((p) => {
-      state[p.key] = (emp.permissions || []).includes(p.key);
-    });
-    setPermState(state);
-  };
-
-  const savePermissions = async () => {
-    setSavingPerms(true);
-    try {
-      const perms = Object.entries(permState)
-        .filter(([, v]) => v)
-        .map(([k]) => k);
-      await apiFetch(`/admin/employees/${editingPerms}/permissions`, {
-        method: "PUT",
-        body: JSON.stringify({ permissions: perms }),
-      });
-      setEmployees((prev) =>
-        prev.map((emp) =>
-          emp.id === editingPerms ? { ...emp, permissions: perms } : emp
-        )
-      );
-      setEditingPerms(null);
-    } catch (err) {
-      alert("Failed to save permissions: " + err.message);
-    } finally {
-      setSavingPerms(false);
+      setBusy(false);
     }
   };
 
   return (
-    <>
-      <div className="flex items-center justify-between mb-6">
-        <h2 className="text-lg font-semibold text-gray-800">Employees</h2>
-        <div className="flex items-center gap-2">
-        <Link href="/panel/employees/roles" className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-gray-300 text-gray-800 rounded-lg text-sm font-medium hover:bg-gray-50">
-          <UsersRound className="size-4" /> Roles
-        </Link>
-        {canAttendance && (
-          <Link href="/panel/attendance" className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-gray-300 text-gray-800 rounded-lg text-sm font-medium hover:bg-gray-50">
-            <CalendarCheck className="size-4" /> Attendance
-          </Link>
-        )}
-        <button
-          onClick={() => setShowForm(!showForm)}
-          className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800"
-        >
-          {showForm ? "Cancel" : "Add Employee"}
-        </button>
-        </div>
-      </div>
-
-      {success && (
-        <p className="text-sm text-green-600 mb-4 bg-green-50 px-3 py-2 rounded-lg">
-          {success}
-        </p>
-      )}
-
-      {/* Add Employee Form */}
-      {showForm && (
-        <form
-          onSubmit={handleSubmit}
-          className="mb-6 p-5 bg-white rounded-xl border border-gray-200 space-y-4 max-w-md"
-        >
-          <h3 className="text-sm font-semibold text-gray-700">
-            New Employee
-          </h3>
+    <div className="fixed inset-0 z-50 flex justify-end bg-navy-950/30" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
+      <aside className="w-full max-w-md h-full bg-paper shadow-2xl flex flex-col">
+        <header className="px-5 py-4 bg-white border-b border-stone-200 flex items-center justify-between">
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Phone Number *
-            </label>
-            <input
-              type="text"
-              value={form.phone_number}
-              onChange={(e) =>
-                setForm({ ...form, phone_number: e.target.value })
-              }
-              required
-              placeholder="e.g. +919876543210"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
+            <h3 className="text-[17px] font-semibold text-gray-900">Add an employee</h3>
+            <p className="text-[13px] text-gray-500">They log in with this phone number and password. They can do nothing until you give them a role or permissions.</p>
           </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Password *
-            </label>
-            <input
-              type="password"
-              value={form.password}
-              onChange={(e) =>
-                setForm({ ...form, password: e.target.value })
-              }
-              required
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-            <PasswordRules password={form.password} />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Name
-            </label>
-            <input
-              type="text"
-              value={form.username}
-              onChange={(e) =>
-                setForm({ ...form, username: e.target.value })
-              }
-              placeholder="Optional"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm text-gray-900"
-            />
-          </div>
-          {error && <p className="text-sm text-red-600">{error}</p>}
-          <button
-            type="submit"
-            disabled={submitting}
-            className="px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 disabled:opacity-50"
-          >
-            {submitting ? "Creating..." : "Create Employee"}
-          </button>
-        </form>
-      )}
-
-      {/* Employee List */}
-      {loading ? (
-        <p className="text-sm text-gray-500">Loading employees...</p>
-      ) : employees.length === 0 ? (
-        <div className="bg-white rounded-xl border border-gray-200 p-8 text-center">
-          <p className="text-sm text-gray-400">No employees yet</p>
-          <p className="text-xs text-gray-400 mt-1">
-            Click &quot;Add Employee&quot; to create one
-          </p>
+          <button type="button" onClick={onClose} aria-label="Close" className="p-1.5 rounded-lg text-gray-400 hover:text-gray-800 hover:bg-gray-100"><X className="size-5" /></button>
+        </header>
+        <div className="flex-1 overflow-y-auto p-5">
+          <Field label="Name"><input value={f.username} onChange={set("username")} autoFocus placeholder="Their name" className={inputCls} /></Field>
+          <Field label="Phone number"><input value={f.phone_number} onChange={set("phone_number")} inputMode="tel" placeholder="+919876543210" className={`${inputCls} tabular-nums`} /></Field>
+          <Field label="Password">
+            <input type="password" value={f.password} onChange={set("password")} placeholder="Set a password" className={`${inputCls} font-mono`} />
+            <PasswordRules password={f.password} />
+          </Field>
+          {err && <p className="text-[14px] text-red-600">{err}</p>}
         </div>
-      ) : (
-        <div className="space-y-3">
-          {employees.map((emp) => (
-            <div
-              key={emp.id}
-              className="bg-white rounded-xl border border-gray-200 p-5 hover:bg-gray-50 cursor-pointer transition-colors"
-              onClick={() => router.push(`/panel/employees/${emp.id}`)}
-            >
-              <div className="flex items-start justify-between">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-gray-900 flex items-center justify-center text-white text-sm font-medium">
-                    {(emp.username || emp.phone_number || "?")
-                      .charAt(0)
-                      .toUpperCase()}
-                  </div>
-                  <div>
-                    <p className="font-medium text-gray-900">
-                      {emp.username || "No name"}
-                    </p>
-                    <p className="text-xs text-gray-500">
-                      {emp.phone_number}
-                      {emp.email ? ` · ${emp.email}` : ""}
-                    </p>
-                    <p className="text-xs text-gray-400 mt-0.5">
-                      Joined{" "}
-                      {new Date(emp.created_at).toLocaleDateString("en-IN", {
-                        day: "numeric",
-                        month: "short",
-                        year: "numeric",
-                      })}
-                      {emp.last_login_at
-                        ? ` · Last login ${new Date(
-                            emp.last_login_at
-                          ).toLocaleDateString("en-IN", {
-                            day: "numeric",
-                            month: "short",
-                          })}`
-                        : " · Never logged in"}
-                    </p>
-                  </div>
-                </div>
-
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    editingPerms === emp.id
-                      ? setEditingPerms(null)
-                      : openPermEditor(emp);
-                  }}
-                  className="px-3 py-1.5 text-xs font-medium text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200 transition-colors"
-                >
-                  {editingPerms === emp.id ? "Cancel" : "Permissions"}
-                </button>
-              </div>
-
-              {/* Current permissions badges */}
-              <div className="mt-3 flex flex-wrap items-center gap-2">
-                {(emp.permissions || []).length === 0 ? (
-                  <span className="text-xs text-gray-400 italic">
-                    No permissions assigned
-                  </span>
-                ) : (
-                  (emp.permissions || []).map((p) => (
-                    <span
-                      key={p}
-                      className="inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md bg-blue-50 text-blue-700"
-                    >
-                      {allPermissions.find((perm) => perm.key === p)?.label || p}
-                    </span>
-                  ))
-                )}
-              </div>
-
-              {/* Permission editor */}
-              {editingPerms === emp.id && (
-                <div className="mt-4 pt-4 border-t border-gray-100" onClick={(e) => e.stopPropagation()}>
-                  <p className="text-xs font-medium text-gray-500 uppercase tracking-wider mb-3">
-                    Manage Permissions
-                  </p>
-                  <div className="space-y-4 min-w-0">
-                    {Object.entries(
-                      allPermissions.reduce((groups, perm) => {
-                        const g = perm.group || "Other";
-                        (groups[g] = groups[g] || []).push(perm);
-                        return groups;
-                      }, {})
-                    ).map(([groupName, perms]) => (
-                      <div key={groupName} className="min-w-0">
-                        <p className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider mb-2">
-                          {groupName}
-                        </p>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 min-w-0">
-                          {perms.map((perm) => (
-                            <label
-                              key={perm.key}
-                              className="flex items-center gap-3 p-3 rounded-lg border border-gray-200 hover:bg-gray-50 cursor-pointer transition-colors min-w-0"
-                            >
-                              <input
-                                type="checkbox"
-                                checked={permState[perm.key] || false}
-                                onChange={(e) =>
-                                  setPermState({
-                                    ...permState,
-                                    [perm.key]: e.target.checked,
-                                  })
-                                }
-                                className="w-4 h-4 flex-shrink-0 rounded border-gray-300 text-gray-900 focus:ring-gray-900"
-                              />
-                              <div className="min-w-0">
-                                <p className="text-sm font-medium text-gray-900 break-words">
-                                  {perm.label}
-                                </p>
-                                <p className="text-xs text-gray-500 break-words">{perm.desc}</p>
-                              </div>
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                  <button
-                    onClick={savePermissions}
-                    disabled={savingPerms}
-                    className="mt-3 px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-medium hover:bg-gray-800 disabled:opacity-50"
-                  >
-                    {savingPerms ? "Saving..." : "Save Permissions"}
-                  </button>
-                </div>
-              )}
-            </div>
-          ))}
-
-          <div className="text-xs text-gray-400 px-1">
-            {employees.length} employee{employees.length !== 1 ? "s" : ""}
-          </div>
-        </div>
-      )}
-    </>
+        <footer className="px-5 py-3 bg-white border-t border-stone-200 flex justify-end gap-2">
+          <Btn onClick={onClose} disabled={busy}>Cancel</Btn>
+          <Btn variant="primary" onClick={save} disabled={!ok || busy}>{busy ? "Adding…" : "Add employee"}</Btn>
+        </footer>
+      </aside>
+    </div>
   );
 }

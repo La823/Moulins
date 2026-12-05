@@ -329,6 +329,7 @@ const INNER_PAGES = [
   { href: "/panel/marg-analysis/customer-ratings", label: "Customer ratings", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "ratings score h-index loyalty" },
   { href: "/panel/marg-analysis/suppliers", label: "Suppliers & purchases", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "purchases suppliers manufacturers" },
   { href: "/panel/marg-analysis/products", label: "Product sales", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "products ranking rising falling not selling" },
+  { href: "/panel/marg-analysis/forms", label: "Product forms", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "forms liquids syrups suspensions dry syrup solution ml pack size gross profit margin" },
   { href: "/panel/marg-analysis/years", label: "Year by year", parent: "/panel/marg-analysis", permission: "marg_analysis_view", keywords: "years compare financial year" },
   { href: "/panel/marg-analysis/bills", label: "Bills", parent: "/panel/marg-analysis", permission: "marg_bills_view", keywords: "marg bills all bills invoices sale bills purchase bills credit notes" },
   { href: "/panel/marg-analysis/freight-bills", label: "Freight bills", parent: "/panel/marg-analysis", permission: "freight_bills_view", keywords: "transporter bills freight charges dispatch" },

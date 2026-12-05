@@ -520,6 +520,7 @@ func RegisterRoutes(router *mux.Router, db *pgxpool.Pool, rdb *cache.Client, cha
 	margAnalysisStaff.HandleFunc("/marg-analysis/products/{pid:[0-9]+}/expiry", margedeHandlers.ProductExpiryHandler(db)).Methods("GET")
 	margAnalysisStaff.HandleFunc("/marg-analysis/monthly", margedeHandlers.AnalysisMonthlyHandler(db)).Methods("GET")
 	margAnalysisStaff.HandleFunc("/marg-analysis/monthly-companies", margedeHandlers.CompanyMonthlyHandler(db)).Methods("GET")
+	margAnalysisStaff.HandleFunc("/marg-analysis/forms", margedeHandlers.FormSalesHandler(db)).Methods("GET")
 	margAnalysisStaff.HandleFunc("/marg-analysis/customer-ratings", margedeHandlers.CustomerRatingsHandler(db)).Methods("GET")
 	margAnalysisStaff.HandleFunc("/marg-analysis/years/monthly", margedeHandlers.AnalysisYearsMonthlyHandler(db)).Methods("GET")
 	margAnalysisStaff.HandleFunc("/marg-analysis/years/customers", margedeHandlers.AnalysisYearsCustomersHandler(db)).Methods("GET")

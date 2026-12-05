@@ -55,7 +55,7 @@ func ListPaymentsHandler(db *pgxpool.Pool) http.HandlerFunc {
 			page = 1
 		}
 		f := cheques.Filter{Status: q.Get("status"), Method: q.Get("method"), Linked: q.Get("linked"), PostDated: q.Get("post_dated") == "1",
-			Search: q.Get("search"), Limit: 50, Offset: (page - 1) * 50}
+			Search: q.Get("search"), From: q.Get("from"), To: q.Get("to"), Limit: 50, Offset: (page - 1) * 50}
 		if f.Status != "" && !cheques.Valid(cheques.Statuses, f.Status) {
 			http.Error(w, "unknown status", http.StatusBadRequest)
 			return

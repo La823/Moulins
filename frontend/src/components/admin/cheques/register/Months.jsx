@@ -12,6 +12,7 @@ import { apiFetch } from "@/lib/api";
 import Loader from "@/components/Loader";
 import { Empty, InfoTip, LedgerSource, Money, StatCard, cardCls, inputCls, thCls } from "@/components/admin/cheques/ui";
 import { inrShort } from "@/lib/format";
+import { useChequeRange } from "../range";
 
 const monthName = (ym) => new Date(ym + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" });
 const thisMonth = () => new Date().toLocaleDateString("en-CA").slice(0, 7);
@@ -42,6 +43,7 @@ export function FYSelect({ value, current, onChange }) {
 export default function MonthsTab({ say, refresh, onMonth }) {
   const [fy, setFy] = useState("");
   const [data, setData] = useState(null);
+  const range = useChequeRange();
 
   useEffect(() => {
     let off = false;
@@ -61,7 +63,8 @@ export default function MonthsTab({ say, refresh, onMonth }) {
   const now = thisMonth();
   // from Marg's figures only (the register's payments are left out for now);
   // months after this one with nothing are left out
-  const months = data.months.filter((m) => m.month <= now || m.bills);
+  // and only the months the register's date range touches
+  const months = data.months.filter((m) => (m.month <= now || m.bills) && (!range.from || m.month >= range.from.slice(0, 7)) && (!range.to || m.month <= range.to.slice(0, 7)));
   const sum = (k) => months.reduce((t, m) => t + (m[k] || 0), 0);
   const paid = (m) => m.marg_paid || 0;
   const net = (m) => m.bills_total - m.notes - paid(m); // what that month added to what we owe

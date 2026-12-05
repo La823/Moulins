@@ -10,7 +10,7 @@
 // endpoints (internal/cheques/debitnotes.go).
 
 import { useCallback, useEffect, useState } from "react";
-import { BookOpen, CalendarClock, Calculator, CircleAlert, CircleCheck, Factory, FileMinus, Hourglass, Link2, Plus, Receipt, Wallet, X } from "lucide-react";
+import { BookOpen, Calculator, CircleAlert, CircleCheck, Factory, FileMinus, Hourglass, Link2, Plus, Receipt, Wallet, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import MargLedgerPanel from "@/components/admin/MargLedgerPanel";
 import { Btn, Money, PAY_STATES, PayStateBadge, Popover, billPayState } from "@/components/admin/cheques/ui";
@@ -18,6 +18,7 @@ import { fmtDate, inr } from "@/lib/format";
 import { DebitNoteButton, DebitNoteForm, RemarksButton, billState, notesLeft } from "./BillExtras";
 import { useChequeEdit } from "../access";
 import OwedTab from "./OwedTab";
+import CreditDays from "./CreditDays";
 
 const NOTE_STATUS = {
   open: { label: "Not in Marg yet", cls: "bg-amber-50 text-amber-800 ring-amber-200", icon: Hourglass },
@@ -78,7 +79,7 @@ export default function SupplierPanel({ supplierKey, onClose, say, changed }) {
                 <div className="text-[12px] text-white/60 flex flex-wrap gap-x-2">
                   {p?.code && <span>{p.code}</span>}
                   {p?.party_codes?.length > 0 && <span>Marg {p.party_codes.join(", ")}</span>}
-                  {p && <span className="inline-flex items-center gap-1"><CalendarClock className="size-3" /> {p.credit_days} days credit{p.credit_default ? " (default)" : ""}</span>}
+                  {p && <CreditDays dark manufacturerId={p.manufacturer_id} name={p.name} days={p.credit_days} isDefault={p.credit_default} say={say} onSaved={after} />}
                 </div>
               </div>
             </div>

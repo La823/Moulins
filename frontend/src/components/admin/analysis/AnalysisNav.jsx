@@ -9,7 +9,7 @@
 
 import { useEffect } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { BarChart3, CalendarDays, Factory, LayoutGrid, Pill, ReceiptText, Star, TrendingUp, Truck, Users } from "lucide-react";
+import { BarChart3, CalendarDays, Factory, FlaskConical, LayoutGrid, Pill, ReceiptText, Star, TrendingUp, Truck, Users } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import PageHeader from "@/components/admin/ui/PageHeader";
 import { SETTING_KEYS } from "./common";
@@ -23,6 +23,8 @@ const TABS = [
   { k: "ratings", label: "Ratings", icon: Star, path: "/customer-ratings" },
   { k: "suppliers", label: "Suppliers", icon: Factory, path: "/suppliers" },
   { k: "products", label: "Products", icon: Pill, path: "/products" },
+  // sales by product form and pack size (liquids first)
+  { k: "forms", label: "Forms", icon: FlaskConical, path: "/forms" },
   { k: "bills", label: "Bills", icon: ReceiptText, path: "/bills", perm: "marg_bills_view" },
   // what transporters charge us (entered by the dispatch team in the MPPL Team app)
   { k: "freight-bills", label: "Freight bills", icon: Truck, path: "/freight-bills", perm: "freight_bills_view" },

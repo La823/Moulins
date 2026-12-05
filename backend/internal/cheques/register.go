@@ -132,6 +132,7 @@ type Filter struct {
 	Linked    string // "yes", "no" or ""
 	PostDated bool   // cheque date still ahead, not cleared or cancelled
 	Search    string
+	From, To  string // cheque date range (YYYY-MM-DD), either may be ""
 	Limit     int
 	Offset    int
 }
@@ -159,6 +160,12 @@ func ListPayments(ctx context.Context, db *pgxpool.Pool, f Filter) ([]Payment, i
 		where = append(where, "al.allocated IS NOT NULL")
 	case "no":
 		where = append(where, "al.allocated IS NULL")
+	}
+	if isDate(f.From) {
+		add("p.payment_date >= $?::date", f.From)
+	}
+	if isDate(f.To) {
+		add("p.payment_date <= $?::date", f.To)
 	}
 	if s := strings.TrimSpace(f.Search); s != "" {
 		add(`(p.payee ILIKE '%' || $? || '%' OR p.cheque_no ILIKE $? || '%' OR m.name ILIKE '%' || $? || '%' OR m.code ILIKE $?
@@ -797,4 +804,10 @@ func SetCreditDays(ctx context.Context, db *pgxpool.Pool, id uuid.UUID, days *in
 		return ErrNotFound
 	}
 	return err
+}
+
+// isDate: a YYYY-MM-DD date.
+func isDate(s string) bool {
+	_, err := time.Parse("2006-01-02", s)
+	return err == nil
 }

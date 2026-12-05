@@ -16,7 +16,9 @@ import AccountsView from "@/components/admin/cheques/register/Accounts";
 import MonthsTab from "@/components/admin/cheques/register/Months";
 import BookTab from "@/components/admin/cheques/register/Book";
 import DebitNotesTab from "@/components/admin/cheques/register/DebitNotes";
-import { inrShort } from "@/lib/chequeFormat";
+import { inrShort, today } from "@/lib/chequeFormat";
+import { DateRangeButton } from "@/components/admin/ui/kit";
+import { setChequeRange, useChequeRange } from "@/components/admin/cheques/range";
 
 // Cheque register (admin only): every payment to a supplier — cheques and
 // transfers, often post-dated — the Marg purchase bills each one pays (less
@@ -51,6 +53,7 @@ export default function ChequeRegisterPage() {
     return { n: 0, key: k && /^[mp]:/.test(k) ? k : null };
   });
   const [toast, say] = useToast();
+  const range = useChequeRange();
   const changed = useCallback(() => setRefresh((n) => n + 1), []);
   const close = useCallback(() => setEditing(null), []);
 
@@ -65,10 +68,14 @@ export default function ChequeRegisterPage() {
       .catch((e) => say(e.message || "Could not load the cheque counter", true));
   }, [say, refresh]);
 
-  // the summary cards, in one quick request (GET /admin/cheques/summary)
+  // the summary cards, in one quick request (GET /admin/cheques/summary);
+  // with a date range, worked out from the unpaid bills dated in it
   useEffect(() => {
     let off = false;
-    apiFetch("/admin/cheques/summary")
+    const load = range.on
+      ? Promise.all([apiFetch("/admin/cheques/bills?show=unpaid"), apiFetch("/admin/cheques/summary")]).then(([b, s]) => ({ ...rangeStats(b.bills || [], range), queue_count: s.queue_count, queue_total: s.queue_total }))
+      : apiFetch("/admin/cheques/summary");
+    load
       .then((d) => !off && setStats(d))
       .catch((e) => {
         if (off) return;
@@ -78,7 +85,8 @@ export default function ChequeRegisterPage() {
     return () => {
       off = true;
     };
-  }, [refresh, say]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refresh, say, range.from, range.to]);
 
   const billsFiltered = (f) => {
     setTab("topay");
@@ -95,9 +103,21 @@ export default function ChequeRegisterPage() {
         aside={canEdit ? <BankCounter counter={counter} edit={counterEdit} setEdit={setCounterEdit} setCounter={setCounter} say={say} onOpen={(id) => setEditing({ id })} /> : null}
       />
 
+      <div className="mb-4 flex flex-wrap items-center gap-2.5">
+        <DateRangeButton label="Showing" from={range.from} to={range.to} onChange={setChequeRange} />
+        {range.on ? (
+          <>
+            <span className="text-[13px] text-gray-600">Only this period, on every tab: bills by bill date, cheques by cheque date. Kept in this browser until you change it.</span>
+            <button type="button" onClick={() => setChequeRange("", "")} className="text-[13px] font-medium text-indigo-700 hover:text-indigo-900">Show all dates</button>
+          </>
+        ) : (
+          <span className="text-[13px] text-gray-500">Set a period to see only its bills and cheques everywhere here.</span>
+        )}
+      </div>
+
       {(tab === "topay" || tab === "payments") && (
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-5">
-          <StatCard icon={Wallet} label="To pay" value={!stats ? "…" : ok ? inrShort(stats.balance) : "—"} sub={ok && `${stats.suppliers} suppliers, less debit notes`}
+          <StatCard icon={Wallet} label={range.on ? "To pay · bills in the period" : "To pay"} value={!stats ? "…" : ok ? inrShort(stats.balance) : "—"} sub={ok && `${stats.suppliers} suppliers, less debit notes`}
             onClick={() => { setTab("topay"); setView("bills"); setIntent((x) => ({ n: x.n + 1 })); }} />
           <DueCard stats={ok ? stats : null} loading={!stats} active={dueActive} onPick={(due) => billsFiltered({ due })} />
           <StatCard icon={Layers} tone="indigo" label="In print queue" value={!stats ? "…" : ok ? String(stats.queue_count) : "—"} sub={ok && (stats.queue_count ? inrShort(stats.queue_total) : "nothing waiting")}
@@ -115,7 +135,7 @@ export default function ChequeRegisterPage() {
           }}
         />
       )}
-      {tab === "payments" && <PaymentsTab key={intent.n} intent={intent} refresh={refresh} onOpen={(id) => setEditing({ id })} say={say} changed={changed} />}
+      {tab === "payments" && <PaymentsTab key={`${intent.n}|${range.from}|${range.to}`} intent={intent} refresh={refresh} onOpen={(id) => setEditing({ id })} say={say} changed={changed} />}
       {tab === "suppliers" && <SuppliersArea key={account.n} openKey={account.key} say={say} refresh={refresh} onOpen={(id) => setEditing({ id })} />}
       {tab === "months" && (
         <MonthsTab
@@ -216,4 +236,39 @@ function DueCard({ stats, loading, active, onPick }) {
       </span>
     </div>
   );
+}
+
+// The cards for a date range: from the unpaid bills dated in it — what's
+// left on them (debit notes take off), and when the invoices fall due.
+function rangeStats(bills, range) {
+  const now = today();
+  const plus = (n) => {
+    const d = new Date(`${now}T00:00:00`);
+    d.setDate(d.getDate() + n);
+    return d.toLocaleDateString("en-CA");
+  };
+  const bucket = () => ({ amount: 0, bills: 0, sups: new Set() });
+  const s = { balance: 0, sups: new Set(), overdue: bucket(), due_7: bucket(), due_30: bucket() };
+  const put = (k, b) => {
+    s[k].amount += b.remaining;
+    s[k].bills += 1;
+    s[k].sups.add(b.supplier);
+  };
+  for (const b of bills) {
+    if (!range.has(b.bill_date) || Math.abs(b.remaining) < 0.5) continue;
+    if (b.kind === "debit_note") {
+      s.balance -= Math.abs(b.remaining);
+      continue;
+    }
+    s.balance += b.remaining;
+    s.sups.add(b.supplier);
+    if (!b.due_on) continue;
+    if (b.due_on < now) put("overdue", b);
+    else {
+      if (b.due_on < plus(7)) put("due_7", b);
+      if (b.due_on < plus(30)) put("due_30", b);
+    }
+  }
+  const out = (x) => ({ amount: x.amount, bills: x.bills, suppliers: x.sups.size });
+  return { balance: s.balance, suppliers: s.sups.size, overdue: out(s.overdue), due_7: out(s.due_7), due_30: out(s.due_30) };
 }

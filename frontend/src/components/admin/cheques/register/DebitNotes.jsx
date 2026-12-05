@@ -13,6 +13,7 @@ import { apiFetch } from "@/lib/api";
 import { Btn, Empty, Money, Segmented, cardCls, thCls } from "@/components/admin/cheques/ui";
 import { fmtDate, inr } from "@/lib/format";
 import Loader from "@/components/Loader";
+import { useChequeRange } from "../range";
 import SupplierPanel from "./SupplierPanel";
 
 const STATUS = {
@@ -37,9 +38,11 @@ export default function DebitNotesTab({ say, refresh, changed }) {
     };
   }, [status, refresh, reload, say]);
 
-  const total = (list || []).reduce((t, n) => t + n.amount, 0);
+  const range = useChequeRange();
+  const notes = list && list.filter((n) => range.has(n.note_date));
+  const total = (notes || []).reduce((t, n) => t + n.amount, 0);
   const copy = () => {
-    const lines = (list || []).map((n) => `${fmtDate(n.note_date)} · ${n.supplier}${n.against_label ? ` · bill ${n.against_label}` : ""} · ${inr(n.amount)} · ${n.reason}`);
+    const lines = (notes || []).map((n) => `${fmtDate(n.note_date)} · ${n.supplier}${n.against_label ? ` · bill ${n.against_label}` : ""} · ${inr(n.amount)} · ${n.reason}`);
     navigator.clipboard?.writeText(`Debit notes to enter in Marg (${lines.length}):\n` + lines.join("\n"));
     say(`Copied ${lines.length} debit note${lines.length === 1 ? "" : "s"}`);
   };
@@ -48,10 +51,10 @@ export default function DebitNotesTab({ say, refresh, changed }) {
     <div className={cardCls}>
       <div className="px-4 py-3 border-b border-gray-100 flex flex-wrap items-center gap-2.5">
         <Segmented value={status} onChange={setStatus} options={[["open", "To enter in Marg"], ["in_marg", "In Marg"], ["cancelled", "Cancelled"], ["all", "All"]]} />
-        {list && list.length > 0 && (
-          <span className="text-[13px] text-gray-600 tabular-nums">{list.length} note{list.length === 1 ? "" : "s"} · <Money v={total} strong className="text-gray-900" /></span>
+        {notes && notes.length > 0 && (
+          <span className="text-[13px] text-gray-600 tabular-nums">{notes.length} note{notes.length === 1 ? "" : "s"} · <Money v={total} strong className="text-gray-900" /></span>
         )}
-        {status === "open" && list?.length > 0 && <Btn size="sm" icon={Copy} onClick={copy} className="ml-auto">Copy for the accountant</Btn>}
+        {status === "open" && notes?.length > 0 && <Btn size="sm" icon={Copy} onClick={copy} className="ml-auto">Copy for the accountant</Btn>}
       </div>
       {status === "open" && (
         <p className="px-4 py-2.5 text-[13px] text-gray-600 bg-amber-50/40 border-b border-amber-100">
@@ -60,7 +63,7 @@ export default function DebitNotesTab({ say, refresh, changed }) {
       )}
       {!list ? (
         <div className="p-10"><Loader /></div>
-      ) : list.length === 0 ? (
+      ) : notes.length === 0 ? (
         <Empty icon={FileMinus} title={status === "open" ? "Nothing waiting to be entered in Marg" : "No debit notes here"}>
           Make one from a bill in To pay, or from a supplier&apos;s panel.
         </Empty>
@@ -77,7 +80,7 @@ export default function DebitNotesTab({ say, refresh, changed }) {
             </tr>
           </thead>
           <tbody className="divide-y divide-gray-100">
-            {list.map((n) => {
+            {notes.map((n) => {
               const S = STATUS[n.status];
               return (
                 <tr key={n.id} className={n.status === "cancelled" ? "opacity-60" : ""}>
