@@ -52,7 +52,7 @@ func GetSummary(ctx context.Context, db *pgxpool.Pool, from string, older bool) 
 	due := map[string]string{}
 	sup := map[string]string{}
 	rows, err := db.Query(ctx, `
-		SELECT invoice_key, k, to_char(d + COALESCE(cd, (SELECT NULLIF(value, '')::int FROM supplier_payment_settings WHERE key = '`+DefaultCreditDaysKey+`'), 60), 'YYYY-MM-DD')
+		SELECT invoice_key, k, to_char(d + COALESCE(cd, (SELECT NULLIF(value, '')::int FROM supplier_payment_settings WHERE key = '`+DefaultCreditDaysKey+`'), 75), 'YYYY-MM-DD')
 		FROM (
 			SELECT 'ede:' || b.voucher::text AS invoice_key, COALESCE('m:' || x.manufacturer_id::text, 'p:' || b.party_code) AS k, b.bill_date AS d, m.credit_days AS cd
 			FROM marg_ede_bills b LEFT JOIN manufacturer_marg_parties x ON x.party_code = b.party_code LEFT JOIN manufacturers m ON m.id = x.manufacturer_id

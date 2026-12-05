@@ -304,7 +304,11 @@ func GetMargOwe(ctx context.Context, db *pgxpool.Pool, only string) (*MargOwe, e
 		// oldest owed first
 		extra := pendingLeft[k] + notes["key:"+k]
 		for _, b := range byKey[k] {
-			if _, isOpen := o.Bills[b.inv]; isOpen {
+			if bo, isOpen := o.Bills[b.inv]; isOpen {
+				// a cheque for more than Marg still has owing on its bill (Marg
+				// put part of an older payment on it): the rest counts too
+				// (Alpex cheque 470, Dec 2026, was ₹36,676 short)
+				extra += max0(bo.PendingCheques + bo.PendingNotes - bo.Owed)
 				continue
 			}
 			extra += pendingOn[b.inv] + notes[b.inv]

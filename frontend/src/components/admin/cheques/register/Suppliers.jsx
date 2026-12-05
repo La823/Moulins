@@ -55,7 +55,7 @@ export default function SuppliersTab({ say }) {
         </button>
         <span className="ml-auto inline-flex items-center gap-1.5 text-[13px] text-gray-500">
           {shown.length} supplier{shown.length === 1 ? "" : "s"}
-          <InfoTip align="right">Names follow Marg&apos;s supplier names, which print on cheques. Credit period: days to pay, counted from the bill date. Blank = the default (60 days).</InfoTip>
+          <InfoTip align="right">Names follow Marg&apos;s supplier names, which print on cheques. Credit period: days to pay, counted from the bill date. Blank = the default (75 days).</InfoTip>
         </span>
       </div>
       {shown.length === 0 ? (
@@ -95,13 +95,13 @@ export default function SuppliersTab({ say }) {
                   </td>
                   <td className="px-4 py-3 text-right text-gray-600 tabular-nums">{s.invoices}</td>
                   <td className="px-4 py-3 whitespace-nowrap">
-                    {!canEdit ? <span className="text-gray-900 tabular-nums">{s.credit_days ?? 60} days</span> : <div className="inline-flex items-center rounded-lg border border-gray-300 bg-white focus-within:ring-4 focus-within:ring-indigo-100 focus-within:border-indigo-500">
+                    {!canEdit ? <span className="text-gray-900 tabular-nums">{s.credit_days ?? 75} days</span> : <div className="inline-flex items-center rounded-lg border border-gray-300 bg-white focus-within:ring-4 focus-within:ring-indigo-100 focus-within:border-indigo-500">
                       <input
                         defaultValue={s.credit_days ?? ""}
                         onBlur={(e) => save(s, e.target.value)}
                         onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
                         inputMode="numeric"
-                        placeholder="60"
+                        placeholder="75"
                         className="w-14 h-9 px-2 bg-transparent text-right text-[14px] tabular-nums focus:outline-none placeholder:text-gray-300"
                       />
                       <span className="pr-2.5 text-[13px] text-gray-500">days</span>

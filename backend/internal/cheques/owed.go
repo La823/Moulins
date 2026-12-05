@@ -147,7 +147,7 @@ func GetOwed(ctx context.Context, db *pgxpool.Pool, key string) (*Owed, error) {
 	// the year's bills with something owed, oldest first; owed bills from
 	// before 1 April join "from before 1 April"
 	inYear := map[string]bool{}
-	var open []OwedBill
+	open := []OwedBill{} // never null: a supplier owed nothing gets an empty list
 	for _, b := range bills {
 		inYear[b.InvoiceKey] = true
 		bo := mo.Bills[b.InvoiceKey]

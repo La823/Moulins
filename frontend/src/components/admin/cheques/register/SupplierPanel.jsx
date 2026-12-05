@@ -3,14 +3,16 @@
 // A supplier at a glance, sliding in from the right of the register: who
 // they are (Marg party, credit period), what we owe (to pay, overdue, debit
 // notes still to use, cheques in the print queue, and what Marg's ledger
-// says), then tabs — Bills (each with its payment, remarks and debit notes) ·
+// says), then tabs — Marg ledger (opens first) · How much we owe · Marg bills
+// (every bill, newest first, each with its payment, remarks and debit notes) ·
 // Debit notes (made here, with "Entered in Marg" to link each to Marg's note
-// so it never counts twice; and Marg's own) · Marg ledger.
+// so it never counts twice; and Marg's own) · Marg payments · Cheques (entered
+// here) — those two in SupplierTabs.jsx.
 // Backend: GET /admin/cheques/supplier?key=, plus the remarks and debit-note
 // endpoints (internal/cheques/debitnotes.go).
 
 import { useCallback, useEffect, useState } from "react";
-import { BookOpen, Calculator, CircleAlert, CircleCheck, Factory, FileMinus, Hourglass, Link2, Plus, Receipt, Wallet, X } from "lucide-react";
+import { Banknote, BookOpen, Calculator, CircleAlert, CircleCheck, Factory, FileMinus, Hourglass, Link2, Plus, Receipt, Wallet, X } from "lucide-react";
 import { apiFetch } from "@/lib/api";
 import MargLedgerPanel from "@/components/admin/MargLedgerPanel";
 import { Btn, Money, PAY_STATES, PayStateBadge, Popover, billPayState } from "@/components/admin/cheques/ui";
@@ -19,6 +21,7 @@ import { DebitNoteButton, DebitNoteForm, RemarksButton, billState, notesLeft } f
 import { useChequeEdit } from "../access";
 import OwedTab from "./OwedTab";
 import CreditDays from "./CreditDays";
+import { ChequesTab, MargPaymentsTab } from "./SupplierTabs";
 
 const NOTE_STATUS = {
   open: { label: "Not in Marg yet", cls: "bg-amber-50 text-amber-800 ring-amber-200", icon: Hourglass },
@@ -29,7 +32,7 @@ const NOTE_STATUS = {
 export default function SupplierPanel({ supplierKey, onClose, say, changed }) {
   const [p, setP] = useState(null);
   const [failed, setFailed] = useState("");
-  const [tab, setTab] = useState("owe");
+  const [tab, setTab] = useState("ledger"); // Marg's ledger first
   const [owed, setOwed] = useState(undefined); // Marg's ledger: what we owe now
   const [reload, setReload] = useState(0);
 
@@ -68,7 +71,7 @@ export default function SupplierPanel({ supplierKey, onClose, say, changed }) {
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-navy-950/25" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <aside className="w-full max-w-2xl h-full bg-paper shadow-2xl flex flex-col">
+      <aside className="w-full max-w-5xl h-full bg-paper shadow-2xl flex flex-col">
         {/* header */}
         <div className="bg-gradient-to-br from-navy-950 via-navy-900 to-navy-800 text-white px-5 pt-4 pb-3">
           <div className="flex items-start justify-between gap-3">
@@ -85,10 +88,10 @@ export default function SupplierPanel({ supplierKey, onClose, say, changed }) {
             </div>
             <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-white/60 hover:text-white hover:bg-white/10" aria-label="Close"><X className="size-5" /></button>
           </div>
-          <nav className="flex gap-1 mt-3 -mb-3">
-            {[["owe", "How much we owe", null, Calculator], ["bills", "Bills", p?.bills.length, Receipt], ["notes", "Debit notes", openNotes || null, FileMinus], ["ledger", "Marg ledger", null, BookOpen]].map(([k, l, n, Icon]) => (
+          <nav className="flex gap-0.5 mt-3 -mb-3 overflow-x-auto">
+            {[["ledger", "Marg ledger", null, BookOpen], ["owe", "How much we owe", null, Calculator], ["bills", "Marg bills", p?.bills.length, Receipt], ["margpay", "Marg payments", null, Banknote], ["cheques", "Cheques", null, Wallet], ["notes", "Debit notes", openNotes || null, FileMinus]].map(([k, l, n, Icon]) => (
               <button key={k} type="button" onClick={() => setTab(k)}
-                className={`relative inline-flex items-center gap-1.5 px-3 h-10 text-[13px] font-medium ${tab === k ? "text-white" : "text-white/55 hover:text-white"}`}>
+                className={`relative shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 px-2.5 h-10 text-[13px] font-medium ${tab === k ? "text-white" : "text-white/55 hover:text-white"}`}>
                 <Icon className={`size-4 ${tab === k ? "text-gold-300" : ""}`} /> {l}
                 {n > 0 && <span className={`min-w-5 h-5 px-1.5 rounded-full text-[11px] font-bold flex items-center justify-center ${tab === k ? "bg-gold-400 text-navy-950" : "bg-white/15"}`}>{n}</span>}
                 {tab === k && <span className="absolute left-2 right-2 bottom-0 h-[3px] rounded-t-full bg-gold-400" />}
@@ -126,6 +129,8 @@ export default function SupplierPanel({ supplierKey, onClose, say, changed }) {
 
               {tab === "owe" && <OwedTab supplierKey={supplierKey} say={say} after={after} reload={reload} />}
               {tab === "bills" && <BillsTab p={p} say={say} after={after} />}
+              {tab === "margpay" && <MargPaymentsTab supplierKey={supplierKey} />}
+              {tab === "cheques" && <ChequesTab supplierKey={supplierKey} reload={reload} />}
               {tab === "notes" && <NotesTab p={p} say={say} after={after} />}
               {tab === "ledger" && (
                 <div className="rounded-2xl bg-white border border-stone-200 p-4">
@@ -151,13 +156,17 @@ function Stat({ label, icon: Icon, v, tone = "" }) {
 
 function BillsTab({ p, say, after }) {
   const canEdit = useChequeEdit();
-  const [show, setShow] = useState("open");
-  const bills = p.bills.filter((b) => (show === "open" ? b.remaining > 0.5 || b.payments.some((x) => x.status === "queued") : true));
+  // every bill by default (paid ones too), newest date first
+  const [show, setShow] = useState("all");
+  const isOpen = (b) => b.remaining > 0.5 || b.payments.some((x) => x.status === "queued");
+  const openN = p.bills.filter(isOpen).length;
+  const bills = p.bills.filter((b) => (show === "open" ? isOpen(b) : true))
+    .sort((a, b) => (b.bill_date || "").localeCompare(a.bill_date || "") || (b.marg_no || "").localeCompare(a.marg_no || ""));
   return (
     <div>
       <div className="flex items-center justify-between mb-2">
         <div className="inline-flex p-0.5 rounded-lg bg-gray-100 border border-gray-200/70">
-          {[["open", "To pay"], ["all", "Last 12 months"]].map(([k, l]) => (
+          {[["all", `All bills (${p.bills.length})`], ["open", `To pay (${openN})`]].map(([k, l]) => (
             <button key={k} type="button" onClick={() => setShow(k)}
               className={`h-7 px-2.5 rounded-md text-[13px] font-medium ${show === k ? "bg-white text-gray-900 shadow-sm ring-1 ring-gray-200" : "text-gray-600"}`}>{l}</button>
           ))}

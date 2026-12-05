@@ -133,6 +133,7 @@ type Filter struct {
 	PostDated bool   // cheque date still ahead, not cleared or cancelled
 	Search    string
 	From, To  string // cheque date range (YYYY-MM-DD), either may be ""
+	Key       string // one supplier only: m:<manufacturer id> or p:<party code>, or ""
 	Limit     int
 	Offset    int
 }
@@ -161,6 +162,9 @@ func ListPayments(ctx context.Context, db *pgxpool.Pool, f Filter) ([]Payment, i
 		where = append(where, "al.allocated IS NOT NULL")
 	case "no":
 		where = append(where, "al.allocated IS NULL")
+	}
+	if k := strings.TrimSpace(f.Key); k != "" {
+		add(payKeySQL+" = $?", k)
 	}
 	if isDate(f.From) {
 		add("p.payment_date >= $?::date", f.From)
@@ -475,11 +479,11 @@ type Invoice struct {
 }
 
 // DefaultCreditDaysKey is the register setting holding the credit period used
-// for suppliers without one of their own (60 days unless changed).
+// for suppliers without one of their own (75 days unless changed; 60 until 5 Dec 2026).
 const DefaultCreditDaysKey = "default_credit_days"
 
 // creditDaysSQL is a supplier's credit period: its own, else the default.
-const creditDaysSQL = `COALESCE(m.credit_days, (SELECT NULLIF(value, '')::int FROM supplier_payment_settings WHERE key = '` + DefaultCreditDaysKey + `'), 60)`
+const creditDaysSQL = `COALESCE(m.credit_days, (SELECT NULLIF(value, '')::int FROM supplier_payment_settings WHERE key = '` + DefaultCreditDaysKey + `'), 75)`
 
 const invoiceColumns = `
 	i.invoice_key, i.kind, i.source, i.party_code, i.marg_no, i.supplier_bill_no, to_char(i.bill_date, 'YYYY-MM-DD'),

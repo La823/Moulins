@@ -2,7 +2,7 @@
 
 // A manufacturer's credit period (days to pay, from the bill date), editable
 // where you look at the supplier: the supplier panel and the To pay rows.
-// Blank = the default (60). Saves to PUT /admin/cheques/suppliers/{id}/credit-days;
+// Blank = the default (75). Saves to PUT /admin/cheques/suppliers/{id}/credit-days;
 // every due date, overdue figure and payment schedule then uses the new value.
 
 import { useState } from "react";
@@ -53,10 +53,10 @@ function Form({ manufacturerId, name, days, say, close, onSaved }) {
   return (
     <form onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); save(v); }} className="text-gray-900">
       <p className="text-[13px] font-medium mb-1">Credit period for {name}</p>
-      <p className="text-[12px] text-gray-500 mb-2.5">Days to pay, counted from the bill date. Leave blank for the default (60 days).</p>
+      <p className="text-[12px] text-gray-500 mb-2.5">Days to pay, counted from the bill date. Leave blank for the default (75 days).</p>
       <div className="flex items-center gap-2">
         <div className="inline-flex items-center rounded-lg border border-gray-300 bg-white focus-within:ring-4 focus-within:ring-indigo-100 focus-within:border-indigo-500">
-          <input autoFocus value={v} onChange={(e) => setV(e.target.value)} inputMode="numeric" placeholder="60"
+          <input autoFocus value={v} onChange={(e) => setV(e.target.value)} inputMode="numeric" placeholder="75"
             className="w-16 h-9 px-2 bg-transparent text-right text-[14px] tabular-nums focus:outline-none placeholder:text-gray-300" />
           <span className="pr-2.5 text-[13px] text-gray-500">days</span>
         </div>

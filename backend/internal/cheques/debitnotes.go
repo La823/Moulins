@@ -577,8 +577,8 @@ func GetSupplierPanel(ctx context.Context, db *pgxpool.Pool, key string) (Suppli
 }
 
 // the default credit period on its own, and with a manufacturer's (m) own first
-const creditDaysFallbackSQLAlone = `SELECT COALESCE((SELECT NULLIF(value, '')::int FROM supplier_payment_settings WHERE key = '` + DefaultCreditDaysKey + `'), 60)`
-const creditDaysFallbackSQL = `COALESCE(m.credit_days, (SELECT NULLIF(value, '')::int FROM supplier_payment_settings WHERE key = '` + DefaultCreditDaysKey + `'), 60)`
+const creditDaysFallbackSQLAlone = `SELECT COALESCE((SELECT NULLIF(value, '')::int FROM supplier_payment_settings WHERE key = '` + DefaultCreditDaysKey + `'), 75)`
+const creditDaysFallbackSQL = `COALESCE(m.credit_days, (SELECT NULLIF(value, '')::int FROM supplier_payment_settings WHERE key = '` + DefaultCreditDaysKey + `'), 75)`
 
 func todayIST() string {
 	return time.Now().In(time.FixedZone("IST", 5*3600+1800)).Format("2006-01-02")
