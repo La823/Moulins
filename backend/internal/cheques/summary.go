@@ -124,7 +124,7 @@ func GetSummary(ctx context.Context, db *pgxpool.Pool, from string, older bool) 
 	err = db.QueryRow(ctx, `
 		SELECT (SELECT COUNT(*) FROM supplier_payments WHERE status = 'queued'),
 			(SELECT COALESCE(SUM(amount), 0)::float8 FROM supplier_payments WHERE status = 'queued'),
-			(SELECT COUNT(*) FROM supplier_payments p WHERE `+postDatedSQL+`),
+			(SELECT COUNT(*) FROM supplier_payments p WHERE p.source <> 'import' AND `+postDatedSQL+`),
 			(SELECT COUNT(*) FROM supplier_payments WHERE status = 'handed_over' AND source <> 'import')`).
 		Scan(&s.QueueCount, &s.QueueTotal, &s.PostDated, &s.HandedOver)
 	return s, err

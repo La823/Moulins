@@ -153,12 +153,8 @@ func ChequeBook(ctx context.Context, db *pgxpool.Pool, bank string) (Book, error
 	}
 	rows.Close()
 
-	// the register's cheques: made in this app, or from the Excel import. An
-	// imported one Marg shows (same bank and number) is listed once, as
-	// Marg's, below; one Marg doesn't have yet (handed over, not entered in
-	// Marg) is listed itself — it used to be left out, so its number showed as
-	// missing while the register had it (HDFC 251, Dec 2026). Imported cheques
-	// from before Marg's ledger starts (last year's) stay out, as before.
+	// the register's cheques made in this app. The Excel import's never show:
+	// only Marg and what was entered here count (asked for, 5 Dec 2026).
 	type arow struct {
 		c    BookCheque
 		bank string
@@ -169,9 +165,7 @@ func ChequeBook(ctx context.Context, db *pgxpool.Pool, bank string) (Book, error
 			p.amount::float8, p.status, p.source, COALESCE(nb.n, 0)::int, p.manufacturer_id, to_char(p.created_at, 'YYYY-MM-DD')
 		FROM supplier_payments p
 		LEFT JOIN (SELECT payment_id, COUNT(*) AS n FROM supplier_payment_invoices WHERE amount > 0 GROUP BY 1) nb ON nb.payment_id = p.id
-		WHERE p.method = 'cheque'
-		  AND (p.source <> 'import' OR p.payment_date IS NULL
-		       OR p.payment_date >= (SELECT MIN(line_date) FROM marg_ede_account_lines WHERE book = 'P'))`)
+		WHERE p.method = 'cheque' AND p.source <> 'import'`)
 	if err != nil {
 		return b, err
 	}
@@ -284,7 +278,7 @@ func AddCancelledLeaf(ctx context.Context, db *pgxpool.Pool, bank, no, date, rea
 	}
 	defer tx.Rollback(ctx)
 	var used bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM supplier_payments WHERE method = 'cheque' AND bank = $1 AND btrim(cheque_no) = $2)`, bank, no).Scan(&used); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM supplier_payments WHERE method = 'cheque' AND source <> 'import' AND bank = $1 AND btrim(cheque_no) = $2)`, bank, no).Scan(&used); err != nil {
 		return 0, err
 	}
 	if used {

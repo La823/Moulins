@@ -144,7 +144,8 @@ const postDatedSQL = `p.payment_date > (NOW() AT TIME ZONE 'Asia/Kolkata')::date
 // payments are in each status (ignoring the status filter) plus how many are
 // post-dated. Newest first; post-dated ones soonest first.
 func ListPayments(ctx context.Context, db *pgxpool.Pool, f Filter) ([]Payment, int, map[string]int, error) {
-	where, args := []string{"true"}, []any{}
+	// the Excel import's payments never show: only those entered here (Marg has the rest)
+	where, args := []string{"p.source <> 'import'"}, []any{}
 	add := func(cond string, v any) {
 		args = append(args, v)
 		where = append(where, strings.ReplaceAll(cond, "$?", "$"+strconv.Itoa(len(args))))

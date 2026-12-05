@@ -140,7 +140,7 @@ func Months(ctx context.Context, db *pgxpool.Pool, fy string) ([]MonthRow, error
 				COALESCE(SUM(p.amount) FILTER (WHERE p.method <> 'cheque'), 0) AS transfers,
 				COALESCE(SUM(p.amount) FILTER (WHERE p.status = 'cleared' OR p.method <> 'cheque'), 0) AS cleared
 			FROM supplier_payments p
-			WHERE p.status NOT IN ('cancelled', 'queued') AND p.payment_date BETWEEN $1::date AND $2::date
+			WHERE p.status NOT IN ('cancelled', 'queued') AND p.source <> 'import' AND p.payment_date BETWEEN $1::date AND $2::date
 			GROUP BY 1),
 		marg AS (
 			SELECT date_trunc('month', l.voucher_date)::date AS m, COALESCE(SUM(l.debit), 0) AS paid
@@ -292,7 +292,7 @@ func accounts(ctx context.Context, db *pgxpool.Pool, fy, only string) ([]Supplie
 					COALESCE(SUM(p.amount) FILTER (WHERE p.payment_date <= $3::date), 0)::float8,
 					to_char(MAX(p.payment_date), 'YYYY-MM-DD'), MAX(p.payee)
 				FROM supplier_payments p
-				WHERE p.status NOT IN ('cancelled', 'queued') AND p.payment_date BETWEEN $1::date AND $2::date
+				WHERE p.status NOT IN ('cancelled', 'queued') AND p.source <> 'import' AND p.payment_date BETWEEN $1::date AND $2::date
 				  AND ($4 = '' OR `+payKeySQL+` = $4)
 				GROUP BY 1 HAVING `+payKeySQL+` IS NOT NULL`, from, to, cmpTo, only)
 			if err != nil {
