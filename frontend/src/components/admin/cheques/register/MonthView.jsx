@@ -269,8 +269,53 @@ export function LedgerSplit({ ledger, o, now }) {
             </tbody>
           </table>
         </div>
+        <Mismatch month={month} start={start} paid={paid} other={other} handed={handed + inQueue}
+          adjusted={bal - handed - inQueue} nets={[one.net, rest.net]} />
       </div>
     </section>
+  );
+}
+
+// The adjusted ledger (Marg's balance less our cheques it doesn't have yet)
+// against the net bills from the month picked on: the gap is what was owed
+// going into the month, less every payment and cheque since.
+function Mismatch({ month, start, paid, other, handed, adjusted, nets }) {
+  const sum = nets[0] + nets[1];
+  const gap = adjusted - sum;
+  const same = Math.abs(gap) < 1;
+  const tone = same ? "border-emerald-200 bg-emerald-50/60" : gap > 0 ? "border-amber-200 bg-amber-50/60" : "border-sky-200 bg-sky-50/60";
+  return (
+    <div className={`mt-3 rounded-xl border px-4 py-3 text-[13px] ${tone}`}>
+      <div className="grid sm:grid-cols-3 gap-3 tabular-nums">
+        <div>
+          <div className="text-[12px] text-gray-500">Adjusted ledger</div>
+          <Money v={adjusted} strong className="text-[15px] text-navy-900" />
+          <div className="text-[11px] text-gray-500">Marg balance − cheques handed over</div>
+        </div>
+        <div>
+          <div className="text-[12px] text-gray-500">Net bills, {month} onwards</div>
+          <Money v={sum} strong className="text-[15px] text-navy-900" />
+          <div className="text-[11px] text-gray-500">{inr(nets[0])} + {inr(nets[1])}</div>
+        </div>
+        <div>
+          <div className="text-[12px] text-gray-500">{same ? "Difference" : gap > 0 ? "Adjusted ledger is more by" : "Adjusted ledger is less by"}</div>
+          <Money v={Math.abs(gap)} strong className={`text-[15px] ${same ? "text-emerald-700" : gap > 0 ? "text-amber-800" : "text-sky-800"}`} />
+          <div className="text-[11px] text-gray-500">{inr(adjusted)} − {inr(sum)}</div>
+        </div>
+      </div>
+      <p className="mt-2.5 pt-2.5 border-t border-black/5 text-gray-700">
+        {same
+          ? `They match: what we still owe is exactly the net bills from ${month} onwards.`
+          : gap > 0
+          ? `We still owe ${inr(gap)} more than the bills from ${month} onwards — that much is still unpaid on bills from before ${month}.`
+          : `We owe ${inr(-gap)} less than the bills from ${month} onwards — payments since then have already covered that much of these bills.`}
+        {!same && (
+          <span className="block text-[12px] text-gray-500 tabular-nums mt-1">
+            Owed at the start of {month} {inr(start)} − payments in Marg since {inr(paid)}{Math.abs(other) > 0.5 ? ` − other entries ${inr(other)}` : ""}{handed > 0.5 ? ` − cheques handed over ${inr(handed)}` : ""} = {inr(gap)}
+          </span>
+        )}
+      </p>
+    </div>
   );
 }
 
