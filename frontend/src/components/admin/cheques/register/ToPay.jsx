@@ -199,6 +199,18 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
       off = true;
     };
   }, [byMonth, club, checks]);
+  // every Marg purchase bill (paid too) by supplier and month: the group rows show these
+  const [allTotals, setAllTotals] = useState(null);
+  useEffect(() => {
+    if (!byMonth) return;
+    let off = false;
+    apiFetch("/admin/cheques/bills/month-totals")
+      .then((d) => !off && setAllTotals(d.totals || []))
+      .catch(() => !off && setAllTotals([]));
+    return () => {
+      off = true;
+    };
+  }, [byMonth, refresh]);
   const [f, setF] = useState({ ...NO_FILTERS, ...intent.f });
   const put = (k, v) => setF((x) => ({ ...x, [k]: v }));
 
@@ -264,6 +276,36 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
       sg.states[st] = (sg.states[st] || 0) + 1;
       sg.months.add(ym);
     }
+  // the group rows count and total every purchase bill of the month, paid or not
+  if (byMonth && allTotals) {
+    const byGroup = {};
+    const byMonthAll = {};
+    for (const t of allTotals) {
+      byGroup[t.month + "|" + t.key] = t;
+      const m = (byMonthAll[t.month] ||= { n: 0, total: 0, notes: 0, sales: 0, suppliers: new Set() });
+      m.n += t.n;
+      m.total += t.total;
+      m.notes += t.notes;
+      m.sales += t.sales;
+      if (t.n) m.suppliers.add(t.key);
+    }
+    for (const [gk, g] of Object.entries(groupTotals)) {
+      const t = byGroup[gk];
+      if (t) Object.assign(g, { n: t.n, total: t.total, notes: t.notes, sales: t.sales });
+    }
+    for (const [k, sg] of Object.entries(supTotals)) {
+      const a = { n: 0, total: 0, notes: 0, sales: 0 };
+      for (const ym of sg.months) {
+        const t = byGroup[ym + "|" + k];
+        if (t) for (const f of Object.keys(a)) a[f] += t[f];
+      }
+      if (a.n) Object.assign(sg, a);
+    }
+    for (const [ym, mt] of Object.entries(monthTotals)) {
+      const m = byMonthAll[ym];
+      if (m) Object.assign(mt, m);
+    }
+  }
   // clubbed: within a month, supplier by supplier (A–Z), newest bill first
   // supplier › month: supplier by supplier (A–Z), newest month first
   const rows = supFirst
@@ -470,9 +512,9 @@ function BillsView({ intent, byMonth, q, older, onFrom, counter, setCounter, ope
                             {new Date(ym + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" })}
                           </span>
                           <span className="text-[13px] text-gray-600 tabular-nums">
-                            {mt.n} bill{mt.n === 1 ? "" : "s"}{clubbed ? ` · ${mt.suppliers.size} supplier${mt.suppliers.size === 1 ? "" : "s"}` : ""} · <Money v={mt.total} />
+                            {mt.n} bill{mt.n === 1 ? "" : "s"}{clubbed ? ` · ${mt.suppliers.size} supplier${mt.suppliers.size === 1 ? "" : "s"}` : ""} · <Money v={mt.total} className="text-red-600 font-medium" />
                           </span>
-                          {mt.left > 0.5 && <span className="text-[13px] text-amber-700 font-medium tabular-nums">to pay <Money v={mt.left} /></span>}
+                          <NotesSales g={mt} />
                         </div>
                       </td>
                     </tr>
@@ -1183,10 +1225,29 @@ function LedgerStrip({ k, onOpenAccount }) {
 // a bill's supplier key, as the accounts endpoint gives it
 const billSupplierKey = (b) => (b ? (b.manufacturer_id ? "m:" + b.manufacturer_id : "p:" + (b.party_code || "")) : "");
 
-// In By month, the row heading a supplier's bills that month: count, total,
-// what is left to pay, how many bills stand where (unpaid, queued, given,
-// paid), and whether the supplier's year adds up in Marg. Folds its bills.
-// big: the top line in supplier › month, with how many months it spans.
+// Beside the purchase bills (red): Marg's debit notes + our sales bills to the
+// party that month, in green, each on hover;
+// then, in blue, the net: purchase bills − (debit notes + sales bills).
+function NotesSales({ g, small }) {
+  const v = (g?.notes || 0) + (g?.sales || 0);
+  const size = small ? "text-[12px]" : "text-[13px]";
+  return (
+    <>
+      {v >= 0.5 && (
+        <span title={`Debit notes ${inr(g.notes || 0)} + sales bills ${inr(g.sales || 0)}`} className={`${size} text-emerald-700 font-medium tabular-nums`}>
+          debit notes + sales <Money v={v} />
+        </span>
+      )}
+      <span title={`Purchase bills ${inr(g?.total || 0)} − debit notes and sales ${inr(v)}`} className={`${size} text-blue-700 font-semibold tabular-nums`}>
+        net <Money v={(g?.total || 0) - v} />
+      </span>
+    </>
+  );
+}
+
+// In By month, the row heading a supplier's bills that month: just the bill
+// count and the bills' total (asked for, 5 Dec 2026), and Marg's balance.
+// Folds its bills. big: the top line in supplier › month.
 function SupplierGroupRow({ name, g, check, folded, onToggle, big, onDetails }) {
   return (
     <tr onClick={onToggle} className={`cursor-pointer border-t ${big ? "bg-navy-50/70 hover:bg-navy-50 border-navy-100" : "bg-gray-50/90 hover:bg-gray-100/80 border-gray-200"}`}>
@@ -1195,19 +1256,9 @@ function SupplierGroupRow({ name, g, check, folded, onToggle, big, onDetails }) 
           {folded ? <ChevronRight className="size-4 text-gray-400" /> : <ChevronDown className="size-4 text-gray-400" />}
           <span className={`font-semibold ${big ? "text-[15px] text-navy-900" : "text-[14px] text-gray-900"}`}>{name}</span>
           <span className="text-[13px] text-gray-500 tabular-nums">
-            {g.n} bill{g.n === 1 ? "" : "s"}{big && g.months ? ` · ${g.months.size} month${g.months.size === 1 ? "" : "s"}` : ""} · <Money v={g.total} />
+            {g.n} bill{g.n === 1 ? "" : "s"} · <Money v={g.total} className="text-red-600 font-medium" />
           </span>
-          {g.left > 0.5 && <span className="text-[13px] text-amber-700 font-medium tabular-nums">to pay <Money v={g.left} /></span>}
-          <span className="flex flex-wrap items-center gap-1">
-            {PAY_FILTERS.filter((k) => g.states[k]).map((k) => {
-              const S = PAY_STATES[k];
-              return (
-                <span key={k} title={S.label} className={`inline-flex items-center gap-1 h-6 px-2 rounded-full ring-1 ring-inset text-[12px] font-medium tabular-nums ${S.cls}`}>
-                  <S.icon className="size-3" /> {g.states[k]}
-                </span>
-              );
-            })}
-          </span>
+          <NotesSales g={g} />
           {onDetails && (
             <button type="button" onClick={(e) => { e.stopPropagation(); onDetails(); }} title="Details, debit notes and remarks"
               className="inline-flex items-center gap-1 h-6 px-1.5 rounded-md text-[12px] font-medium text-gray-500 hover:text-indigo-700 hover:bg-indigo-50">
@@ -1234,7 +1285,7 @@ function SupplierGroupRow({ name, g, check, folded, onToggle, big, onDetails }) 
 }
 
 // In supplier › month, a month's line under its supplier: the month, its
-// bills' count and total, what is left, and where they stand. Folds them.
+// bills' count and total. Folds them.
 function MonthSubRow({ ym, g, folded, onToggle }) {
   return (
     <tr onClick={onToggle} className="cursor-pointer bg-white hover:bg-gray-50 border-t border-gray-100">
@@ -1244,18 +1295,8 @@ function MonthSubRow({ ym, g, folded, onToggle }) {
           <span className="text-[13px] font-semibold text-gray-700">
             {new Date(ym + "-01T00:00:00").toLocaleDateString("en-IN", { month: "long", year: "numeric" })}
           </span>
-          <span className="text-[12px] text-gray-500 tabular-nums">{g.n} bill{g.n === 1 ? "" : "s"} · <Money v={g.total} /></span>
-          {g.left > 0.5 && <span className="text-[12px] text-amber-700 font-medium tabular-nums">to pay <Money v={g.left} /></span>}
-          <span className="flex flex-wrap items-center gap-1">
-            {PAY_FILTERS.filter((k) => g.states[k]).map((k) => {
-              const S = PAY_STATES[k];
-              return (
-                <span key={k} title={S.label} className={`inline-flex items-center gap-1 h-5 px-1.5 rounded-full ring-1 ring-inset text-[11px] font-medium tabular-nums ${S.cls}`}>
-                  <S.icon className="size-3" /> {g.states[k]}
-                </span>
-              );
-            })}
-          </span>
+          <span className="text-[12px] text-gray-500 tabular-nums">{g.n} bill{g.n === 1 ? "" : "s"} · <Money v={g.total} className="text-red-600 font-medium" /></span>
+          <NotesSales g={g} small />
         </div>
       </td>
     </tr>

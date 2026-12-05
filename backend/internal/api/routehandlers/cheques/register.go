@@ -544,3 +544,18 @@ func LinkMargHandler(db *pgxpool.Pool) http.HandlerFunc {
 		}
 	}
 }
+
+// GET /admin/cheques/bills/month-totals — every Marg purchase bill, paid or
+// not, counted and totalled by supplier and bill month (this and last
+// financial year), for To pay's group rows.
+func MonthBillTotalsHandler(db *pgxpool.Pool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ts, err := cheques.MonthBillTotals(r.Context(), db, "2025-04-01")
+		if err != nil {
+			log.Printf("cheque month totals: %v", err)
+			http.Error(w, "could not load the month totals", http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, map[string]any{"totals": ts})
+	}
+}

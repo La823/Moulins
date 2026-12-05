@@ -1,11 +1,11 @@
 "use client";
 
-// Two tabs of the supplier panel:
+// The supplier panel's Cheques tab, with two small tabs of raw data:
+// - Entered here: every cheque or transfer entered in this app for this
+//   supplier, cancelled ones too (GET /admin/cheques/register?key=). The
+//   Excel import's never show.
 // - Marg payments: every payment Marg's ledger shows to this supplier this
-//   financial year (GET /admin/cheques/ledger?key=, its months' entries).
-// - Cheques: every cheque or transfer entered in this app for this supplier,
-//   cancelled ones too (GET /admin/cheques/register?key=). The Excel import's
-//   never show.
+//   financial year, as Marg has it (GET /admin/cheques/ledger?key=).
 
 import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
@@ -29,8 +29,23 @@ function useLoad(url, reload) {
 
 const Skeleton = () => <div className="space-y-2 animate-pulse">{[0, 1, 2].map((i) => <div key={i} className="h-12 rounded-xl bg-white border border-stone-200" />)}</div>;
 
-export function MargPaymentsTab({ supplierKey }) {
-  const [d, failed] = useLoad(`/admin/cheques/ledger?key=${encodeURIComponent(supplierKey)}`);
+export function ChequesTab({ supplierKey, reload }) {
+  const [view, setView] = useState("ours");
+  return (
+    <div>
+      <div className="inline-flex p-0.5 mb-3 rounded-lg bg-gray-100 border border-gray-200/70">
+        {[["ours", "Entered here"], ["marg", "Marg payments"]].map(([k, l]) => (
+          <button key={k} type="button" onClick={() => setView(k)}
+            className={`h-7 px-2.5 rounded-md text-[13px] font-medium ${view === k ? "bg-white text-gray-900 shadow-sm ring-1 ring-gray-200" : "text-gray-600"}`}>{l}</button>
+        ))}
+      </div>
+      {view === "ours" ? <OursList supplierKey={supplierKey} reload={reload} /> : <MargPayments supplierKey={supplierKey} reload={reload} />}
+    </div>
+  );
+}
+
+function MargPayments({ supplierKey, reload }) {
+  const [d, failed] = useLoad(`/admin/cheques/ledger?key=${encodeURIComponent(supplierKey)}`, reload);
   if (failed) return <p className="text-[14px] text-gray-600">{failed}</p>;
   if (!d) return <Skeleton />;
   if (!d.party_codes?.length) return <p className="text-[14px] text-gray-500 py-6 text-center">Not linked to a Marg party, so Marg has no payments for it.</p>;
@@ -65,7 +80,7 @@ export function MargPaymentsTab({ supplierKey }) {
   );
 }
 
-export function ChequesTab({ supplierKey, reload }) {
+function OursList({ supplierKey, reload }) {
   const [d, failed] = useLoad(`/admin/cheques/register?key=${encodeURIComponent(supplierKey)}`, reload);
   if (failed) return <p className="text-[14px] text-gray-600">{failed}</p>;
   if (!d) return <Skeleton />;

@@ -36,19 +36,14 @@ type Bill struct {
 // What is left on a bill comes from Marg (GetMargOwe): Marg's balance for the
 // supplier spread over its newest bills, less our cheques Marg doesn't have
 // yet and debit notes made here. Bills of a supplier Marg has no balance for
-// keep our own cheque links. A bill still owed but dated before `from` is
-// listed too. The cheques shown are the ones made in this app (the Excel
+// keep our own cheque links. Bills dated before `from` show only with older
+// (5 Dec 2026: the start date is kept to, even for bills Marg still has owing
+// on). The cheques shown are the ones made in this app (the Excel
 // import's are history Marg already has).
 func Bills(ctx context.Context, db *pgxpool.Pool, from string, older bool, show, search string) ([]Bill, error) {
 	mo, err := AllOwe(ctx, db)
 	if err != nil {
 		return nil, err
-	}
-	owedKeys := []string{}
-	for k, b := range mo.Bills {
-		if b.ToPay > 0.5 || b.Owed > 0.5 {
-			owedKeys = append(owedKeys, k)
-		}
 	}
 	rows, err := db.Query(ctx, `
 		SELECT `+invoiceColumns+`, COALESCE(pc.list, '[]'::json)
@@ -59,13 +54,13 @@ func Bills(ctx context.Context, db *pgxpool.Pool, from string, older bool, show,
 			FROM supplier_payment_invoices a JOIN supplier_payments p ON p.id = a.payment_id
 			WHERE a.invoice_key = i.invoice_key AND p.status <> 'cancelled' AND p.source <> 'import'
 		) pc ON true
-		WHERE i.kind = 'invoice' AND i.total > 0.5 AND ($2 OR i.bill_date >= $1::date OR i.invoice_key = ANY($4))
+		WHERE i.kind = 'invoice' AND i.total > 0.5 AND ($2 OR i.bill_date >= $1::date)
 		  AND ($3 = '' OR i.supplier_bill_no ILIKE '%' || $3 || '%' OR i.marg_no ILIKE $3 || '%'
 		       OR `+supplierNameSQL+` ILIKE '%' || $3 || '%' OR m.code ILIKE $3
 		       OR EXISTS (SELECT 1 FROM supplier_payment_invoices a2 JOIN supplier_payments p2 ON p2.id = a2.payment_id
 		                  WHERE a2.invoice_key = i.invoice_key AND p2.cheque_no ILIKE $3 || '%'))
 		ORDER BY `+billOrder(show)+`
-		LIMIT 3000`, from, older, strings.TrimSpace(search), owedKeys)
+		LIMIT 3000`, from, older, strings.TrimSpace(search))
 	if err != nil {
 		return nil, err
 	}

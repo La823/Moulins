@@ -522,7 +522,8 @@ type SupplierDues struct {
 }
 
 // Dues lists, per supplier, the invoices not yet fully paid and the debit
-// notes not yet used, dated on or after `from` (all of them with older).
+// notes not yet used, dated on or after `from` (all of them with older) —
+// even those Marg still has owing on (5 Dec 2026: the start date is kept to).
 // Suppliers whose next invoice falls due soonest come first.
 //
 // A supplier Marg has a balance for is worked out from Marg (GetMargOwe):
@@ -543,7 +544,7 @@ func Dues(ctx context.Context, db *pgxpool.Pool, from string, older bool, search
 	rows, err := db.Query(ctx, `
 		SELECT `+invoiceColumns+`
 		FROM v_purchase_invoices i `+invSupplierSQL+`
-		WHERE (($2 OR i.bill_date >= $1::date) AND i.total - `+usedSQL+` > 0.5 OR i.invoice_key = ANY($4))
+		WHERE ($2 OR i.bill_date >= $1::date) AND (i.total - `+usedSQL+` > 0.5 OR i.invoice_key = ANY($4))
 		  AND ($3 = '' OR i.supplier_bill_no ILIKE '%' || $3 || '%' OR i.marg_no ILIKE $3 || '%'
 		       OR `+supplierNameSQL+` ILIKE '%' || $3 || '%' OR m.code ILIKE $3)
 		ORDER BY i.bill_date, i.invoice_key
@@ -815,4 +816,54 @@ func SetCreditDays(ctx context.Context, db *pgxpool.Pool, id uuid.UUID, days *in
 func isDate(s string) bool {
 	_, err := time.Parse("2006-01-02", s)
 	return err == nil
+}
+
+// MonthBillTotal is one supplier's month in Marg, by bill date: its purchase
+// bills (every one, paid or not), and what came off — Marg's debit notes and
+// our sales bills to the same party (To pay's group rows, 5 Dec 2026).
+type MonthBillTotal struct {
+	Key    string  `json:"key"`   // m:<manufacturer id> or p:<party code>
+	Month  string  `json:"month"` // YYYY-MM
+	N      int     `json:"n"`     // purchase bills
+	Total  float64 `json:"total"`
+	NotesN int     `json:"notes_n"` // Marg's debit notes
+	Notes  float64 `json:"notes"`
+	SalesN int     `json:"sales_n"` // sales bills to the party (not challans)
+	Sales  float64 `json:"sales"`
+}
+
+// MonthBillTotals: Marg's purchase bills and debit notes (not those entered
+// here) and sales bills, by supplier and bill month, from the given date on.
+func MonthBillTotals(ctx context.Context, db *pgxpool.Pool, from string) ([]MonthBillTotal, error) {
+	rows, err := db.Query(ctx, `
+		WITH x AS (
+			SELECT `+billKeySQL+` AS k, to_char(i.bill_date, 'YYYY-MM') AS ym, i.kind, ABS(i.total) AS amt
+			FROM v_purchase_invoices i `+invSupplierSQL+`
+			WHERE i.source <> 'app' AND i.bill_date >= $1::date
+			UNION ALL
+			SELECT COALESCE('m:' || mp.manufacturer_id::text, 'p:' || b.party_code), to_char(b.bill_date, 'YYYY-MM'), 'sale', b.total
+			FROM marg_ede_bills b
+			JOIN manufacturer_marg_parties mp ON mp.party_code = b.party_code
+			WHERE b.bill_type = 'S' AND b.bill_mode IS DISTINCT FROM 'challan'
+			  AND NOT b.is_deleted AND NOT b.is_cancelled AND b.bill_date >= $1::date
+		)
+		SELECT k, ym,
+			COUNT(*) FILTER (WHERE kind = 'invoice'), COALESCE(SUM(amt) FILTER (WHERE kind = 'invoice'), 0)::float8,
+			COUNT(*) FILTER (WHERE kind = 'debit_note'), COALESCE(SUM(amt) FILTER (WHERE kind = 'debit_note'), 0)::float8,
+			COUNT(*) FILTER (WHERE kind = 'sale'), COALESCE(SUM(amt) FILTER (WHERE kind = 'sale'), 0)::float8
+		FROM x WHERE k IS NOT NULL GROUP BY 1, 2`, from)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []MonthBillTotal{}
+	for rows.Next() {
+		var t MonthBillTotal
+		if err := rows.Scan(&t.Key, &t.Month, &t.N, &t.Total, &t.NotesN, &t.Notes, &t.SalesN, &t.Sales); err != nil {
+			return nil, err
+		}
+		t.Total, t.Notes, t.Sales = round2(t.Total), round2(t.Notes), round2(t.Sales)
+		out = append(out, t)
+	}
+	return out, rows.Err()
 }

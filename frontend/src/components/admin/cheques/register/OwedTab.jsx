@@ -14,7 +14,7 @@ import { apiFetch } from "@/lib/api";
 import { useChequeEdit } from "../access";
 import { Btn, LedgerSource, Money } from "@/components/admin/cheques/ui";
 import { fmtDate, inr, today } from "@/lib/format";
-import { MonthPlan, MonthTable } from "./MonthView";
+import { LedgerSplit, MonthPlan, MonthTable } from "./MonthView";
 
 const WHY = { queued: "in the print queue", not_in_marg: "given, not in Marg yet", dated_later: "dated after today" };
 
@@ -68,6 +68,7 @@ export default function OwedTab({ supplierKey, say, after, reload, creditDays, c
 
   return (
     <div className="space-y-5">
+      <LedgerSplit ledger={ledger} o={o} now={now} />
       {/* keyed on the ledger so the month list (past months) is complete once it loads */}
       <MonthPlan key={ledger ? "l" : "n"} o={o} now={now} creditDays={creditDays} creditDefault={creditDefault} ledger={ledger} allBills={allBills} />
       <MonthTable ledger={ledger} o={o} now={now} />

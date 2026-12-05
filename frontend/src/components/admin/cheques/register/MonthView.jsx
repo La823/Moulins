@@ -143,6 +143,175 @@ export function MonthPlan({ o, now, creditDays, creditDefault, ledger, allBills 
   );
 }
 
+// LedgerSplit — Marg's ledger balance now, worked out from a month picked:
+//   owed at the start of the month
+// + that month's net bills (purchase bills − debit notes − sales bills)
+// + the net bills from the month's end to today
+// − payments Marg has from the month's start to today
+// = Marg's ledger balance now (checked); less our cheques handed over that
+// Marg doesn't have yet = still to pay. All from Marg's ledger, by entry date.
+export function LedgerSplit({ ledger, o, now }) {
+  const thisYm = ymOf(now);
+  const ms = (ledger?.months || []).filter((m) => m.month <= thisYm);
+  const [pick, setPick] = useState(thisYm);
+  if (!ledger) return <div className="h-48 rounded-2xl bg-white border border-stone-200 animate-pulse" />;
+  if (!ledger.party_codes?.length || !ms.length) return null;
+  const found = ms.findIndex((m) => m.month === pick);
+  const i = found >= 0 ? found : ms.length - 1;
+  const ym = ms[i].month;
+  const add = (list) => {
+    const t = { bills: 0, notes: 0, sales: 0, paid: 0, other: 0, pays: [] };
+    for (const m of list)
+      for (const e of m.entries || []) {
+        if (e.kind === "purchase") t.bills += -e.amount;
+        else if (e.kind === "debit_note") t.notes += e.amount;
+        else if (e.kind === "sale") t.sales += e.amount;
+        else if (e.kind === "payment") (t.paid += e.amount), t.pays.push(e);
+        else t.other += e.amount;
+      }
+    t.net = t.bills - t.notes - t.sales;
+    return t;
+  };
+  const one = add([ms[i]]);
+  const rest = add(ms.slice(i + 1));
+  const hasRest = i + 1 < ms.length;
+  const start = i === 0 ? ledger.opening ?? 0 : ms[i - 1].balance;
+  const paid = one.paid + rest.paid;
+  const other = one.other + rest.other;
+  const pays = [...one.pays, ...rest.pays].sort((x, y) => (y.date || "").localeCompare(x.date || ""));
+  const bal = ms[ms.length - 1].balance;
+  const worked = start + one.net + rest.net - paid - other;
+  const adds = Math.abs(worked - bal) < 1;
+  const given = o.pending.filter((c) => c.why !== "queued");
+  const queued = o.pending.filter((c) => c.why === "queued");
+  const handed = given.reduce((t, c) => t + c.amount, 0);
+  const inQueue = queued.reduce((t, c) => t + c.amount, 0);
+  const month = ymLabel(ym);
+  const restLabel = hasRest ? `${ymShort(ms[i + 1].month)} → today` : "Since then";
+
+  return (
+    <section className="rounded-2xl bg-white border border-stone-200 overflow-hidden">
+      {/* header: Marg's balance first */}
+      <div className="px-5 py-4 bg-gradient-to-br from-navy-950 via-navy-900 to-navy-800 text-white flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <div className="text-[12px] text-white/60">Marg ledger balance now</div>
+          <Money v={bal} strong className="text-[24px] text-white" />
+        </div>
+        <label className="inline-flex items-center gap-2 text-[13px] text-white/70">
+          Worked out from
+          <select value={ym} onChange={(e) => setPick(e.target.value)}
+            className="h-8 rounded-lg bg-white/10 ring-1 ring-white/20 px-2 text-[13px] text-white focus:outline-none focus:ring-gold-400 [&>option]:text-gray-900">
+            {ms.map((m) => <option key={m.month} value={m.month}>{ymLabel(m.month)}</option>)}
+          </select>
+        </label>
+      </div>
+
+      {/* the two periods' bills, side by side */}
+      <div className="grid sm:grid-cols-2 gap-3 p-4">
+        <NetCard title={month} t={one} />
+        <NetCard title={restLabel} t={rest} muted={!hasRest} />
+      </div>
+
+      {/* the working */}
+      <div className="px-4 pb-4">
+        <div className="rounded-xl border border-gray-200 overflow-hidden">
+          <table className="w-full text-[14px]">
+            <tbody className="divide-y divide-gray-100">
+              <Calc label={`Owed at the start of ${month}`} v={start} />
+              <Calc sign="+" label={`Net bills, ${month}`} v={one.net} />
+              <Calc sign="+" label={`Net bills, ${hasRest ? restLabel.replace("→", "to") : "since then"}`} v={rest.net} />
+              <Calc sign="−" label={`Payments in Marg since 1 ${month}`} v={paid} green
+                more={pays.length > 0 && `${pays.length} payment${pays.length === 1 ? "" : "s"}`}>
+                {pays.map((e, k) => (
+                  <div key={k} className="flex justify-between gap-3 text-[12px] text-gray-600">
+                    <span className="truncate" title={e.narration}>{e.cheque_no ? `Cheque ${e.cheque_no}` : "Payment"} · {fmtDate(e.date)}</span>
+                    <span className="tabular-nums">{inr(e.amount)}</span>
+                  </div>
+                ))}
+              </Calc>
+              {Math.abs(other) > 0.5 && <Calc sign={other > 0 ? "−" : "+"} label="Other entries in Marg (journals)" v={Math.abs(other)} />}
+              <tr className="bg-gray-50">
+                <td className="px-4 py-2.5" colSpan={2}>
+                  <span className="font-semibold text-gray-900">= Marg ledger balance</span>
+                  <span className={`ml-2 inline-flex items-center gap-1 text-[12px] ${adds ? "text-emerald-700" : "text-amber-700"}`}>
+                    {adds ? <CircleCheck className="size-3.5" /> : <CircleAlert className="size-3.5" />}
+                    {adds ? "matches Marg" : `differs from Marg by ${inr(Math.abs(worked - bal))}`}
+                  </span>
+                  <div className="text-[12px] text-gray-500 tabular-nums mt-0.5">
+                    {inr(start)} + {inr(one.net)} + {inr(rest.net)} − {inr(paid)}{Math.abs(other) > 0.5 ? ` − ${inr(other)}` : ""}
+                  </div>
+                </td>
+                <td className="px-4 py-2.5 text-right align-top"><Money v={worked} strong className="text-gray-900" /></td>
+              </tr>
+              {handed > 0.5 && (
+                <Calc sign="−" label="Cheques handed over, not in Marg yet" v={handed} green
+                  more={given.map((c) => `#${c.cheque_no || "?"}`).join(", ")}>
+                  {given.map((c) => (
+                    <div key={c.id} className="flex justify-between gap-3 text-[12px] text-gray-600">
+                      <span>{c.bank ? `${c.bank} ` : ""}#{c.cheque_no || "?"} · {c.date ? fmtDate(c.date) : "no date"} · {WHY[c.why] || c.why}</span>
+                      <span className="tabular-nums">{inr(c.amount)}</span>
+                    </div>
+                  ))}
+                </Calc>
+              )}
+              {inQueue > 0.5 && <Calc sign="−" label={`Cheques in the print queue (${queued.length})`} v={inQueue} green />}
+              <tr className="bg-navy-50">
+                <td className="px-4 py-3" colSpan={2}>
+                  <span className="font-semibold text-navy-900">= Still to pay</span>
+                  {(handed > 0.5 || inQueue > 0.5) && (
+                    <div className="text-[12px] text-gray-500 tabular-nums mt-0.5">
+                      {inr(bal)}{handed > 0.5 ? ` − ${inr(handed)}` : ""}{inQueue > 0.5 ? ` − ${inr(inQueue)}` : ""}
+                    </div>
+                  )}
+                </td>
+                <td className="px-4 py-3 text-right align-top"><Money v={Math.max(0, bal - handed - inQueue)} strong className="text-[17px] text-navy-900" /></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+// one period's bills: purchases less debit notes and sales bills = net
+function NetCard({ title, t, muted }) {
+  return (
+    <div className={`rounded-xl border border-gray-200 px-4 py-3 ${muted ? "opacity-60" : ""}`}>
+      <div className="text-[12px] font-semibold uppercase tracking-wide text-gray-500 mb-2">{title}</div>
+      <div className="space-y-1 text-[13px] tabular-nums">
+        <div className="flex justify-between"><span className="text-gray-600">Purchase bills</span><Money v={t.bills} className="text-gray-900" /></div>
+        <div className="flex justify-between"><span className="text-gray-600">− Debit notes</span><Money v={t.notes} className="text-emerald-700" /></div>
+        <div className="flex justify-between"><span className="text-gray-600">− Sales bills</span><Money v={t.sales} className="text-emerald-700" /></div>
+      </div>
+      <div className="mt-2 pt-2 border-t border-gray-100 flex justify-between items-baseline">
+        <span className="text-[13px] font-semibold text-navy-900">Net bills</span>
+        <Money v={t.net} strong className="text-[15px] text-navy-900" />
+      </div>
+      <div className="text-[11px] text-gray-400 tabular-nums text-right">{inr(t.bills)} − {inr(t.notes)} − {inr(t.sales)}</div>
+    </div>
+  );
+}
+
+// a line of the working; children fold open under it
+function Calc({ sign = "", label, v, green, more, children }) {
+  const [open, setOpen] = useState(false);
+  const has = Array.isArray(children) ? children.length > 0 : !!children;
+  return (
+    <tr className="align-top">
+      <td className="pl-4 pr-1 py-2 w-6 text-gray-400 font-semibold">{sign}</td>
+      <td className="px-2 py-2">
+        <span className="text-gray-800">{label}</span>
+        {more && has && (
+          <button type="button" onClick={() => setOpen(!open)} className="ml-2 text-[12px] text-indigo-600 hover:text-indigo-800">{more} · {open ? "hide" : "show"}</button>
+        )}
+        {open && has && <div className="mt-1.5 space-y-0.5 border-l-2 border-gray-100 pl-2.5">{children}</div>}
+      </td>
+      <td className="px-4 py-2 text-right whitespace-nowrap"><Money v={v} className={green ? "text-emerald-700" : "text-gray-900"} /></td>
+    </tr>
+  );
+}
+
 // A month gone by, rebuilt from Marg's ledger: what we owed at its start sat on
 // the newest bills (payments clear the oldest first); of that, what was
 // already due or fell due in the month, less Marg's debit notes and payments
