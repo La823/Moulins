@@ -20,7 +20,7 @@ import { Lock } from "lucide-react";
 import WarpModal from "@/components/admin/cheques/WarpModal";
 import InvoicePicker, { BATCH_KEY, OPEN_BATCH_KEY, PAY_KEY, linksTotal, outstanding, toLinks } from "@/components/admin/cheques/InvoicePicker";
 import ManufacturerPicker from "@/components/admin/cheques/ManufacturerPicker";
-import { Btn, Card, DateField, Empty, Field, IconBtn, Money, Segmented, inputCls, useToast } from "@/components/admin/cheques/ui";
+import { Btn, Card, DateField, Empty, Field, IconBtn, Money, Popover, Segmented, inputCls, useToast } from "@/components/admin/cheques/ui";
 import { fmtDate } from "@/lib/chequeFormat";
 import {
   MM, BANKS, LABELS, PRESET_OPTIONS, SAMPLE, amountWords, fieldValues, makeProfile, toCents, today, upgradeLayout,
@@ -327,7 +327,7 @@ function ChequesWriter() {
       await apiFetch("/admin/cheques/register", {
         method: "POST",
         body: JSON.stringify({
-          method: "cheque", bank: counter?.bank || p.name, cheque_no: f.no.trim(), payment_date: f.date || null, payee: f.payee.trim(),
+          method: "cheque", bank: counter?.bank || null, cheque_no: f.no.trim(), payment_date: f.date || null, payee: f.payee.trim(),
           amount: toCents(f.amount) / 100, status: "made", source: "print", cheque_profile_id: p.id,
           manufacturer_id: f.otherPayee ? null : f.manufacturerId, other_payee: f.otherPayee,
           marg_party_code: f.otherPayee ? f.partyCode || null : null,
@@ -524,6 +524,7 @@ function ChequesWriter() {
               profiles={profiles} p={p} batch={batch} onNumber={numberQueue} onProfile={switchProfile}
               viewId={queuePreviewId(batch, viewId)} onView={setViewId}
               onEdit={editBatchItem} onReorder={reorderBatch} onPrint={() => withTips(printBatch)}
+              onTest={(leaf) => withTips(() => setPrintJob({ p, d: SAMPLE(), mode: leaf ? "print" : "test" }))}
               onRemove={removeOne}
               onClearAll={async () => {
                 if (!confirm(`Remove all ${batch.length} cheques from the queue and the register? Nothing has been printed.`)) return;
@@ -792,7 +793,7 @@ function WritePanel({ profiles, p, form, setForm, cents, warn, inputs, links, se
 const queuePreviewId = (batch, viewId) => (batch.some((x) => x.id === viewId) ? viewId : batch[0]?.id);
 const queuePreview = (batch, viewId) => batch.find((x) => x.id === queuePreviewId(batch, viewId)).form;
 
-function QueuePanel({ profiles, p, batch, onNumber, onProfile, onEdit, onReorder, onRemove, onClearAll, onPrint, viewId, onView }) {
+function QueuePanel({ profiles, p, batch, onNumber, onProfile, onEdit, onReorder, onRemove, onClearAll, onPrint, onTest, viewId, onView }) {
   const router = useRouter();
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }));
   const unnumbered = batch.filter((x) => !x.form.no).length;
@@ -809,8 +810,9 @@ function QueuePanel({ profiles, p, batch, onNumber, onProfile, onEdit, onReorder
         <Empty icon={Layers} title="The print queue is empty">
           Tick bills in To pay, or click “+ Cheque” on a bill in the bill list. Queued cheques wait here to be printed together.
         </Empty>
-        <div className="flex justify-center -mt-6 pb-4">
+        <div className="flex justify-center gap-2 -mt-6 pb-4">
           <Btn icon={Wallet} onClick={() => router.push("/panel/cheque-register?tab=topay")}>Go to To pay</Btn>
+          <TestPrint profiles={profiles} p={p} onProfile={onProfile} onTest={onTest} />
         </div>
       </Card>
     );
@@ -847,9 +849,39 @@ function QueuePanel({ profiles, p, batch, onNumber, onProfile, onEdit, onReorder
       </div>
       <div className="flex flex-wrap gap-2">
         <Btn variant="primary" icon={Printer} onClick={onPrint}>Print all {batch.length}</Btn>
+        <TestPrint profiles={profiles} p={p} onProfile={onProfile} onTest={onTest} />
         <Btn variant="ghost" icon={Trash2} onClick={onClearAll} className="ml-auto text-red-600 hover:bg-red-50">Remove all</Btn>
       </div>
     </Card>
+  );
+}
+
+// A test cheque to check the alignment before the real ones: sample text on
+// the chosen bank's layout. No number, nothing saved, the queue untouched.
+// On plain paper it has the cheque's outline, to hold over a real leaf
+// against the light; on a spare leaf, the text only, as a real cheque prints.
+function TestPrint({ profiles, p, onProfile, onTest }) {
+  return (
+    <Popover
+      width="w-80"
+      button={({ toggle }) => <Btn icon={Crosshair} onClick={toggle}>Test print</Btn>}
+    >
+      {({ close }) => (
+        <div className="space-y-3 text-[13px]">
+          <div>
+            <div className="font-semibold text-gray-900">Print a test cheque</div>
+            <div className="text-gray-500">Sample payee and amount, to check the alignment. No number, nothing saved.</div>
+          </div>
+          <Field label="Bank layout">
+            <BankSelect profiles={profiles} p={p} onProfile={onProfile} />
+          </Field>
+          <div className="grid gap-2">
+            <Btn icon={FileText} onClick={() => { close(); onTest(false); }}>On plain paper (with the outline)</Btn>
+            <Btn icon={Printer} onClick={() => { close(); onTest(true); }}>On a spare cheque leaf (text only)</Btn>
+          </div>
+        </div>
+      )}
+    </Popover>
   );
 }
 

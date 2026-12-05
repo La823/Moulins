@@ -82,7 +82,10 @@ type PrintedCheque struct {
 }
 
 // MarkPrinted gives each printed cheque its number and the layout it was
-// printed on, and marks it made, in one transaction. It returns the ids it
+// printed on, and marks it made, in one transaction. A cheque without a bank
+// takes the cheque book counter's (picked from a list), never the layout's
+// name: a layout called "HDFC Bank" made a second HDFC (5 Dec 2026); the
+// bank argument is no longer used. It returns the ids it
 // marked; one no longer queued is left alone (and not returned).
 func MarkPrinted(ctx context.Context, db *pgxpool.Pool, bank string, profileID *int64, items []PrintedCheque, actor *uuid.UUID) ([]int64, error) {
 	defer ForgetOwe() // what is owed may have changed
@@ -96,11 +99,11 @@ func MarkPrinted(ctx context.Context, db *pgxpool.Pool, bank string, profileID *
 	}
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `
-		UPDATE supplier_payments p SET cheque_no = t.no, bank = COALESCE(NULLIF(btrim(p.bank), ''), NULLIF($3, '')), cheque_profile_id = $4, source = 'print',
+		UPDATE supplier_payments p SET cheque_no = t.no, bank = COALESCE(NULLIF(btrim(p.bank), ''), (SELECT NULLIF(btrim(s.value), '') FROM supplier_payment_settings s WHERE s.key = $3)), cheque_profile_id = $4, source = 'print',
 		       status = 'made', status_changed_at = NOW(), updated_at = NOW(), queue_order = NULL
 		FROM unnest($1::bigint[], $2::text[]) AS t(id, no)
 		WHERE p.id = t.id AND p.status = 'queued'
-		RETURNING p.id`, ids, nos, strings.TrimSpace(bank), profileID)
+		RETURNING p.id`, ids, nos, BillChequeBankKey, profileID)
 	if err != nil {
 		return nil, err
 	}

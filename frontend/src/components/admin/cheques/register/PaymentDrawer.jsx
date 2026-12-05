@@ -307,8 +307,11 @@ function EditForm({ form, setForm, set, links, setLinks, isNew }) {
           </select>
         </Field>
         <Field label="Bank">
-          <input value={form.bank} onChange={set("bank")} list="register-banks" className={inputCls} />
-          <datalist id="register-banks">{REGISTER_BANKS.map((b) => <option key={b} value={b} />)}</datalist>
+          {/* a list, so one bank is never two names (an old odd name stays pickable) */}
+          <select value={form.bank} onChange={set("bank")} className={inputCls}>
+            <option value="">—</option>
+            {[...new Set([...REGISTER_BANKS, form.bank].filter(Boolean))].map((b) => <option key={b} value={b}>{b}</option>)}
+          </select>
         </Field>
         {form.method === "cheque" && (
           <Field label="Cheque no."><input value={form.cheque_no} onChange={set("cheque_no")} inputMode="numeric" className={`${inputCls} tabular-nums`} /></Field>

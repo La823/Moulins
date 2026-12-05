@@ -365,9 +365,12 @@ func SavePayment(ctx context.Context, db *pgxpool.Pool, id int64, in PaymentInpu
 			return 0, err
 		}
 	} else {
-		// status changes go through SetStatus so each one is recorded
+		// status changes go through SetStatus so each one is recorded. An edit
+		// that sends no bank keeps the cheque's own (the print queue's edit
+		// sends none: it used to wipe it, and printing then filled in the
+		// layout's name — "HDFC Bank" beside "HDFC", 5 Dec 2026).
 		tag, err := tx.Exec(ctx, `
-			UPDATE supplier_payments SET method = $2, bank = $3, cheque_no = $4, payment_date = $5::date, payee = $6,
+			UPDATE supplier_payments SET method = $2, bank = COALESCE($3, bank), cheque_no = $4, payment_date = $5::date, payee = $6,
 			       manufacturer_id = $7, amount = $8, updated_at = NOW(),
 			       ac_payee = COALESCE($9, ac_payee),
 			       memo = CASE WHEN $10::text IS NULL THEN memo ELSE NULLIF(btrim($10), '') END,
